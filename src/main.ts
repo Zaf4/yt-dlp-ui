@@ -88,6 +88,8 @@ type InspectionProgressEvent = {
   total: number;
 };
 
+type InspectionKind = "inspect" | "estimate";
+
 type ThemePreference = "system" | "light" | "dark";
 
 type Settings = {
@@ -128,9 +130,11 @@ type DownloadTab = {
   jobId: string | null;
   completedPath: string | null;
   inspecting: boolean;
+  inspectionKind: InspectionKind;
   inspectionId: string | null;
   inspectionCurrent: number;
   inspectionTotal: number;
+  sizeEstimated: boolean;
   controls: Record<string, ControlValue>;
   download: DownloadView;
 };
@@ -139,6 +143,8 @@ const icons = {
   mark: `<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M12 9.5h16a4 4 0 0 1 4 4v13a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4v-13a4 4 0 0 1 4-4Z"/><path d="M15 9.5V7.8m10 1.7V7.8M16 18l4 4 4-4m-4 3.6V14"/></svg>`,
   link: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 14.5l5-5M7.1 16.9l-1.3 1.3a3.4 3.4 0 0 1-4.8-4.8l3.2-3.2A3.4 3.4 0 0 1 9 10m6-6 1.3-1.3a3.4 3.4 0 1 1 4.8 4.8l-3.2 3.2A3.4 3.4 0 0 1 13 11"/></svg>`,
   search: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>`,
+  spinner: `<svg class="spinner-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 8 8"/></svg>`,
+  calculator: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8v3H8zM8 14h1m3 0h1m3 0h0M8 17h1m3 0h1m3 0h0"/></svg>`,
   folder: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5h7l2 2h9v8.8a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 18.3V7.5Z"/><path d="M3 7.5V6.2A2.2 2.2 0 0 1 5.2 4h4.1l2 2H19a2 2 0 0 1 2 2v1.5"/></svg>`,
   download: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>`,
   settings: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.6v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg>`,
@@ -202,6 +208,7 @@ app.innerHTML = `
               <p>Videos, playlists, channels, audio, and more.</p>
             </div>
           </div>
+          <div class="playlist-estimation hidden" id="playlist-estimation" aria-live="polite"></div>
 
           <div class="divider"></div>
 
@@ -233,6 +240,9 @@ app.innerHTML = `
               <span>Items</span>
               <input id="playlist-items" type="text" placeholder="1:10,15" />
             </label>
+            <button class="estimate-size-button" id="estimate-size-button" type="button">
+              ${icons.calculator}<span>Estimate Size</span>
+            </button>
           </div>
 
           <details class="extras" id="extras">
@@ -476,9 +486,11 @@ function createDownloadTab(controls: Record<string, ControlValue> = captureContr
     jobId: null,
     completedPath: null,
     inspecting: false,
+    inspectionKind: "inspect",
     inspectionId: null,
     inspectionCurrent: 0,
     inspectionTotal: 0,
+    sizeEstimated: false,
     controls: structuredClone(controls),
     download: freshDownloadView(),
   };
@@ -589,9 +601,12 @@ function restoreTab(tab: DownloadTab): void {
   $("#playlist-customization").classList.toggle("hidden", !isPlaylist());
   $("#range-field").classList.toggle("hidden", !isPlaylist() || (document.querySelector("#playlist-mode") as HTMLSelectElement).value !== "range");
   const inspectButton = $("#inspect-button") as HTMLButtonElement;
+  const estimating = tab.inspecting && tab.inspectionKind === "estimate";
   inspectButton.disabled = tab.inspecting;
-  inspectButton.classList.toggle("loading", tab.inspecting);
-  inspectButton.querySelector("span")!.textContent = tab.inspecting ? "Inspecting" : "Inspect";
+  inspectButton.classList.toggle("loading", tab.inspecting && !estimating);
+  inspectButton.querySelector("svg")!.outerHTML = tab.inspecting && !estimating ? icons.spinner : icons.search;
+  inspectButton.querySelector("span")!.textContent = tab.inspecting && !estimating ? "Inspecting" : "Inspect";
+  syncEstimateButton(tab);
   renderDownloadView(tab);
   updateSummary();
   renderTabs();
@@ -1128,7 +1143,9 @@ function totalDuration(info: MediaInfo): number | undefined {
 function mediaStatsFor(info: MediaInfo): Array<{ label: string; value: string }> {
   const count = info.playlist_count ?? info.entries?.length;
   const duration = totalDuration(info);
-  const size = estimateMediaSize(info);
+  const size = isPlaylist(info) && !activeTab().sizeEstimated
+    ? { approximate: true }
+    : estimateMediaSize(info);
   const audioOnly = selectedFormat === "audio";
   return [
     { label: "Type", value: isPlaylist(info) ? "Playlist" : audioOnly ? "Audio" : info.is_live ? "Live video" : "Video" },
@@ -1137,7 +1154,7 @@ function mediaStatsFor(info: MediaInfo): Array<{ label: string; value: string }>
     ...(!audioOnly ? [{ label: "Video", value: selectedVideoQualityLabel() }] : []),
     { label: "Audio", value: selectedAudioTrackLabel() },
     ...(audioOnly ? [{ label: "Output", value: (document.querySelector("#audio-format") as HTMLSelectElement).value.toUpperCase() }] : []),
-    { label: size.approximate ? "Est. size" : "Size", value: size.bytes ? `${size.approximate ? "≈ " : ""}${formatBytes(size.bytes)}` : "At download" },
+    { label: size.approximate ? "Est. size" : "Size", value: size.bytes ? `${size.approximate ? "≈ " : ""}${formatBytes(size.bytes)}` : isPlaylist(info) ? "Not estimated" : "At download" },
   ];
 }
 
@@ -1164,8 +1181,12 @@ function updateSummary(): void {
   } else {
     const count = mediaInfo.playlist_count ?? mediaInfo.entries?.length;
     $("#summary-media").textContent = isPlaylist() ? `${count ?? "?"} item playlist` : "Single video";
-    const size = estimateMediaSize(mediaInfo);
-    $("#summary-size").textContent = size.bytes ? `${size.approximate ? "≈ " : ""}${formatBytes(size.bytes)}` : "Calculated later";
+    const size = isPlaylist() && !activeTab().sizeEstimated
+      ? { approximate: true }
+      : estimateMediaSize(mediaInfo);
+    $("#summary-size").textContent = size.bytes
+      ? `${size.approximate ? "≈ " : ""}${formatBytes(size.bytes)}`
+      : isPlaylist() ? "Not estimated" : "Calculated later";
     $("#summary-readiness").textContent = "Inspected";
   }
   const extras = [
@@ -1273,29 +1294,76 @@ function renderMedia(info: MediaInfo): void {
   } else if ((document.querySelector("#playlist-mode") as HTMLSelectElement).value === "single") {
     (document.querySelector("#playlist-mode") as HTMLSelectElement).value = "all";
   }
+  syncEstimateButton(activeTab());
+  renderPlaylistEstimation(activeTab());
   updateSummary();
 }
 
 function renderInspectionProgress(tab: DownloadTab): void {
   const preview = $("#media-preview");
+  if (tab.inspectionKind === "inspect") {
+    $("#playlist-estimation").classList.add("hidden");
+    preview.className = "media-preview inspecting";
+    preview.innerHTML = `
+      <div class="preview-art inspection-art">${icons.spinner}</div>
+      <div class="preview-copy inspection-copy">
+        <span class="preview-kicker">Inspecting link</span>
+        <strong>Checking what’s inside…</strong>
+        <p>Reading the media details.</p>
+      </div>
+    `;
+    return;
+  }
+  if (tab.mediaInfo) renderMedia(tab.mediaInfo);
+}
+
+function renderPlaylistEstimation(tab: DownloadTab): void {
+  const panel = $("#playlist-estimation");
+  if (!tab.inspecting || tab.inspectionKind !== "estimate" || !tab.mediaInfo) {
+    panel.classList.add("hidden");
+    panel.innerHTML = "";
+    return;
+  }
   const { inspectionCurrent: current, inspectionTotal: total } = tab;
   const completed = total > 0 ? Math.max(0, current - 1) : 0;
   const percent = total > 0 ? completed / total * 100 : 0;
   const itemLabel = total > 0
-    ? current > 0 ? `Fetching item ${current} of ${total}` : `Preparing ${total} items`
-    : "Reading playlist…";
-  preview.className = "media-preview inspecting";
-  preview.innerHTML = `
-    <div class="preview-art inspection-art">${icons.search}</div>
-    <div class="preview-copy inspection-copy">
-      <span class="preview-kicker">Fetching metadata</span>
-      <strong>${itemLabel}</strong>
-      <div class="inspection-progress" role="progressbar" aria-label="Playlist metadata progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}">
+    ? current > 0 ? `Analyzing item ${current} of ${total}` : `Preparing ${total} items`
+    : "Preparing playlist…";
+  panel.classList.remove("hidden");
+  panel.innerHTML = `
+    <span class="estimation-icon">${icons.calculator}</span>
+    <div class="estimation-copy">
+      <div class="estimation-heading"><strong>Estimating playlist size</strong><span>${itemLabel}</span></div>
+      <div class="inspection-progress" role="progressbar" aria-label="Playlist size estimation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}">
         <i style="width:${percent}%"></i>
       </div>
-      <p>${total > 0 ? `${completed} of ${total} items inspected` : "Finding playlist items…"}</p>
+      <p>${total > 0 ? `${completed} of ${total} items analyzed` : "Finding playlist items…"}</p>
     </div>
   `;
+}
+
+function syncEstimateButton(tab: DownloadTab = activeTab()): void {
+  const button = $("#estimate-size-button") as HTMLButtonElement;
+  const estimating = tab.inspecting && tab.inspectionKind === "estimate";
+  button.disabled = tab.inspecting;
+  button.classList.toggle("loading", estimating);
+  button.querySelector("span")!.textContent = estimating ? "Estimating" : "Estimate Size";
+}
+
+function inspectionRequest(tab: DownloadTab, url: string) {
+  return {
+    inspectionId: tab.inspectionId,
+    url,
+    ytDlpPath: settings.ytDlpPath || null,
+    cookiesBrowser: settings.cookiesBrowser || null,
+    cookiesProfile: settings.cookiesProfile || null,
+    cookiesFile: settings.cookiesFile || null,
+    proxy: settings.proxy || null,
+    impersonate: settings.impersonate || null,
+    format: "best",
+    container: (document.querySelector("#container") as HTMLSelectElement).value,
+  };
 }
 
 function handleInspectionProgress(event: InspectionProgressEvent): void {
@@ -1323,22 +1391,19 @@ async function inspectFirstUrl(): Promise<void> {
   resetDownloadView("Inspection updated. Ready for a new download.");
   const button = $("#inspect-button") as HTMLButtonElement;
   tab.inspecting = true;
+  tab.inspectionKind = "inspect";
   tab.inspectionId = `inspection-${Date.now()}-${tab.id}`;
   tab.inspectionCurrent = 0;
   tab.inspectionTotal = 0;
   button.disabled = true;
   button.classList.add("loading");
+  button.querySelector("svg")!.outerHTML = icons.spinner;
   button.querySelector("span")!.textContent = "Inspecting";
   renderInspectionProgress(tab);
   try {
     let inspected: MediaInfo;
     if (!isTauri()) {
-      tab.inspectionTotal = 12;
-      for (let current = 1; current <= tab.inspectionTotal; current += 1) {
-        tab.inspectionCurrent = current;
-        renderInspectionProgress(tab);
-        await new Promise((resolve) => window.setTimeout(resolve, 80));
-      }
+      await new Promise((resolve) => window.setTimeout(resolve, 300));
       inspected = {
         _type: "playlist",
         title: "A beautifully organized playlist",
@@ -1348,20 +1413,10 @@ async function inspectFirstUrl(): Promise<void> {
       };
     } else {
       inspected = await invoke<MediaInfo>("inspect_url", {
-        request: {
-          inspectionId: tab.inspectionId,
-          url,
-          ytDlpPath: settings.ytDlpPath || null,
-          cookiesBrowser: settings.cookiesBrowser || null,
-          cookiesProfile: settings.cookiesProfile || null,
-          cookiesFile: settings.cookiesFile || null,
-          proxy: settings.proxy || null,
-          impersonate: settings.impersonate || null,
-          format: "best",
-          container: (document.querySelector("#container") as HTMLSelectElement).value,
-        },
+        request: inspectionRequest(tab, url),
       });
     }
+    tab.sizeEstimated = !isPlaylist(inspected);
     tab.mediaInfo = inspected;
     if (tab.id === activeTabId) {
       mediaInfo = inspected;
@@ -1383,7 +1438,63 @@ async function inspectFirstUrl(): Promise<void> {
     if (tab.id === activeTabId) {
       button.disabled = false;
       button.classList.remove("loading");
+      button.querySelector("svg")!.outerHTML = icons.search;
       button.querySelector("span")!.textContent = "Inspect";
+      syncEstimateButton(tab);
+    }
+  }
+}
+
+async function estimatePlaylistSize(): Promise<void> {
+  const tab = activeTab();
+  const info = tab.mediaInfo;
+  if (!info || !isPlaylist(info) || tab.inspecting) return;
+  const url = tab.url || getUrls()[0];
+  tab.inspecting = true;
+  tab.inspectionKind = "estimate";
+  tab.inspectionId = `estimate-${Date.now()}-${tab.id}`;
+  tab.inspectionCurrent = 0;
+  tab.inspectionTotal = info.playlist_count ?? info.entries?.length ?? 0;
+  syncEstimateButton(tab);
+  ($("#inspect-button") as HTMLButtonElement).disabled = true;
+  renderInspectionProgress(tab);
+  try {
+    let enriched: MediaInfo;
+    if (!isTauri()) {
+      const total = tab.inspectionTotal || 12;
+      for (let current = 1; current <= total; current += 1) {
+        tab.inspectionCurrent = current;
+        renderInspectionProgress(tab);
+        await new Promise((resolve) => window.setTimeout(resolve, 80));
+      }
+      enriched = {
+        ...info,
+        entries: Array.from({ length: total }, () => ({ duration: 240, filesize_approx: 24_000_000 })),
+      };
+    } else {
+      enriched = await invoke<MediaInfo>("estimate_playlist_size", {
+        request: inspectionRequest(tab, url),
+      });
+    }
+    tab.mediaInfo = enriched;
+    tab.sizeEstimated = true;
+    if (tab.id === activeTabId) {
+      mediaInfo = enriched;
+      renderMedia(enriched);
+      tab.controls = captureControls();
+    }
+    toast("Playlist size estimated.", "success");
+  } catch (error) {
+    if (tab.id === activeTabId) renderMedia(info);
+    toast(String(error), "error");
+    log(String(error), "error");
+  } finally {
+    tab.inspecting = false;
+    tab.inspectionId = null;
+    if (tab.id === activeTabId) {
+      ($("#inspect-button") as HTMLButtonElement).disabled = false;
+      syncEstimateButton(tab);
+      renderPlaylistEstimation(tab);
     }
   }
 }
@@ -1792,6 +1903,7 @@ $("#playlist-mode").addEventListener("change", (event) => {
   updateSummary();
 });
 $("#inspect-button").addEventListener("click", inspectFirstUrl);
+$("#estimate-size-button").addEventListener("click", estimatePlaylistSize);
 $("#download-button").addEventListener("click", startDownload);
 $("#destination").addEventListener("click", chooseDestination);
 $("#choose-binary").addEventListener("click", chooseBinary);
@@ -1838,6 +1950,7 @@ urlsInput.addEventListener("input", () => {
   activeTab().url = urlsInput.value.trim();
   mediaInfo = null;
   activeTab().mediaInfo = null;
+  activeTab().sizeEstimated = false;
   $("#playlist-controls").classList.add("hidden");
   $("#range-field").classList.add("hidden");
   resetMediaPreview();

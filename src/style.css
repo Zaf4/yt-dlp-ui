@@ -248,7 +248,7 @@ h2, strong { font-family: inherit; }
 .inspect-button:active { transform: scale(.98); }
 .inspect-button:disabled { opacity: .55; cursor: wait; transform: none; }
 .inspect-button svg { width: 14px; height: 14px; }
-.inspect-button.loading svg { animation: spin 1s linear infinite; }
+.inspect-button.loading .spinner-icon { animation: spin 1s linear infinite; }
 
 .media-preview {
   margin-top: 10px;
@@ -274,6 +274,15 @@ h2, strong { font-family: inherit; }
 .inspection-copy { flex: 1; }
 .inspection-progress { width: 100%; max-width: 440px; height: 5px; margin-top: 5px; overflow: hidden; border-radius: 99px; background: var(--fill-strong); }
 .inspection-progress i { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--blue); transition: width .22s ease; }
+.playlist-estimation { margin-top: 8px; padding: 11px 13px; display: flex; align-items: center; gap: 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--fill); }
+.estimation-icon { width: 30px; height: 30px; flex: 0 0 30px; display: grid; place-items: center; border-radius: 8px; background: color-mix(in srgb, var(--blue) 12%, transparent); color: var(--blue); }
+.estimation-icon svg { width: 16px; height: 16px; }
+.estimation-copy { min-width: 0; flex: 1; }
+.estimation-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.estimation-heading strong { font-size: 12px; font-weight: 600; }
+.estimation-heading span, .estimation-copy p { color: var(--muted); font-size: 10px; }
+.estimation-copy .inspection-progress { max-width: none; margin-top: 6px; }
+.estimation-copy p { margin: 5px 0 0; }
 .preview-kicker { color: var(--faint); font-size: 11px; font-weight: 500; }
 .preview-copy strong { font-size: 14px; line-height: 1.3; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .preview-copy p { margin: 0; color: var(--muted); font-size: 12px; }
@@ -338,6 +347,12 @@ select, .range-field input, .extras-fields input, .path-picker input, .customize
 select:disabled { opacity: .5; }
 .range-field { width: 112px; }
 .range-field input { padding-right: 10px; }
+.estimate-size-button { height: 38px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); color: var(--blue); font-size: 12px; font-weight: 600; white-space: nowrap; transition: background-color .15s ease, transform .15s ease; }
+.estimate-size-button:hover { background: var(--fill); }
+.estimate-size-button:active { transform: scale(.98); }
+.estimate-size-button:disabled { opacity: .55; cursor: wait; transform: none; }
+.estimate-size-button svg { width: 14px; height: 14px; }
+.estimate-size-button.loading svg { animation: pulse .9s ease-in-out infinite; }
 
 .extras { margin-top: 18px; border-top: 1px solid var(--line); }
 .extras summary { list-style: none; min-height: 46px; display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }

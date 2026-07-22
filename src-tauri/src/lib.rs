@@ -264,22 +264,28 @@ async fn inspect_url(
     let path = resolve_executable("yt-dlp", request.yt_dlp_path.as_deref()).ok_or_else(|| {
         "yt-dlp could not be found. Choose its executable in Settings.".to_string()
     })?;
-    inspect_metadata(&app, &path, &request).await
+    inspect_metadata(&app, &path, &request, true).await
+}
+
+#[tauri::command]
+async fn estimate_playlist_size(
+    app: tauri::AppHandle,
+    request: InspectRequest,
+) -> Result<serde_json::Value, String> {
+    let path = resolve_executable("yt-dlp", request.yt_dlp_path.as_deref()).ok_or_else(|| {
+        "yt-dlp could not be found. Choose its executable in Settings.".to_string()
+    })?;
+    inspect_metadata(&app, &path, &request, false).await
 }
 
 async fn inspect_metadata(
     app: &tauri::AppHandle,
     path: &Path,
     request: &InspectRequest,
+    flat_playlist: bool,
 ) -> Result<serde_json::Value, String> {
     let mut command = Command::new(path);
-    command.args([
-        "--dump-single-json",
-        "--skip-download",
-        "--no-warnings",
-        "--no-color",
-        "--verbose",
-    ]);
+    command.args(inspection_args(flat_playlist));
     add_access_args(
         &mut command,
         request.cookies_browser.as_deref(),
@@ -345,6 +351,20 @@ async fn inspect_metadata(
     }
     serde_json::from_slice(&output)
         .map_err(|error| format!("yt-dlp returned invalid metadata: {error}"))
+}
+
+fn inspection_args(flat_playlist: bool) -> Vec<&'static str> {
+    let mut args = vec![
+        "--dump-single-json",
+        "--skip-download",
+        "--no-warnings",
+        "--no-color",
+        "--verbose",
+    ];
+    if flat_playlist {
+        args.push("--flat-playlist");
+    }
+    args
 }
 
 fn parse_inspection_progress(line: &str) -> Option<(u64, u64)> {
@@ -939,6 +959,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             check_dependencies,
             inspect_url,
+            estimate_playlist_size,
             start_download,
             cancel_download
         ])
@@ -1128,5 +1149,11 @@ mod tests {
             ),
             Some((0, 63))
         );
+    }
+
+    #[test]
+    fn keeps_playlist_inspection_flat_until_size_is_requested() {
+        assert!(inspection_args(true).contains(&"--flat-playlist"));
+        assert!(!inspection_args(false).contains(&"--flat-playlist"));
     }
 }
