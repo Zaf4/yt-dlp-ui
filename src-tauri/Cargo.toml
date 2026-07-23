@@ -1,6 +1,6 @@
 [package]
 name = "yt-dlp-ui"
-version = "0.1.1"
+version = "0.1.2"
 description = "A calm cross-platform desktop interface for yt-dlp"
 authors = ["yt-dlp-ui contributors"]
 edition = "2021"
