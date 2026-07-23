@@ -469,6 +469,10 @@ select:disabled { opacity: .5; }
 .tool-checks > div > span:last-child { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .tool-checks strong { font-size: 11px; font-weight: 600; }
 .tool-checks small { color: var(--faint); font-size: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.update-settings { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+.update-settings label { min-width: 0; }
+.update-settings .secondary-button { flex: 0 0 auto; height: 36px; }
+.update-settings .secondary-button:disabled { cursor: wait; opacity: .65; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
 .secondary-button, .primary-small { height: 36px; }
 .primary-small { background: var(--blue); color: white; }

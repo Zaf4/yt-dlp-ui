@@ -1,9 +1,12 @@
 import "./style.css";
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openPath } from "@tauri-apps/plugin-opener";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { check } from "@tauri-apps/plugin-updater";
 
 type ToolStatus = {
   found: boolean;
@@ -392,6 +395,10 @@ app.innerHTML = `
           <label class="wide"><span>Impersonate client</span><input id="settings-impersonate" type="text" placeholder="Automatic (e.g. chrome)" /></label>
         </div>
       </div>
+      <div class="settings-section update-settings">
+        <label><span>Application updates</span><small id="update-status">Checking version…</small></label>
+        <button class="secondary-button" id="check-updates" type="button">Check for updates</button>
+      </div>
       <div class="dialog-actions"><button class="secondary-button" value="cancel">Cancel</button><button class="primary-small" id="save-settings" value="default">Save settings</button></div>
     </form>
   </dialog>
@@ -416,6 +423,7 @@ let currentJobId: string | null = null;
 let completedPath: string | null = null;
 let tabCounter = 0;
 let activeTabId = "";
+let checkingForUpdates = false;
 const tabs: DownloadTab[] = [];
 
 const defaultSettings: Settings = {
@@ -1870,6 +1878,69 @@ async function saveSettings(): Promise<void> {
   toast("Settings saved.", "success");
 }
 
+async function checkForUpdates(interactive = true): Promise<void> {
+  if (checkingForUpdates) return;
+  const button = $("#check-updates") as HTMLButtonElement;
+  const status = $("#update-status");
+
+  if (!isTauri()) {
+    status.textContent = "Updates are available in the installed desktop app.";
+    if (interactive) toast("Update checks are available in the desktop app.");
+    return;
+  }
+
+  checkingForUpdates = true;
+  button.disabled = true;
+  button.textContent = "Checking…";
+  status.textContent = "Checking GitHub Releases…";
+
+  try {
+    const update = await check({ timeout: 15_000 });
+    if (!update) {
+      const version = await getVersion();
+      status.textContent = `Version ${version} is up to date.`;
+      if (interactive) toast("You’re up to date.", "success");
+      return;
+    }
+
+    status.textContent = `Version ${update.version} is available.`;
+    const notes = update.body ? `\n\n${update.body}` : "";
+    const accepted = window.confirm(
+      `yt-dlp-ui ${update.version} is available.${notes}\n\nDownload, install, and restart now?`,
+    );
+    if (!accepted) {
+      await update.close();
+      status.textContent = `Version ${update.version} is available when you’re ready.`;
+      return;
+    }
+
+    let downloaded = 0;
+    let total = 0;
+    await update.downloadAndInstall((event) => {
+      if (event.event === "Started") {
+        total = event.data.contentLength ?? 0;
+        status.textContent = "Downloading update…";
+      } else if (event.event === "Progress") {
+        downloaded += event.data.chunkLength;
+        status.textContent = total > 0
+          ? `Downloading update… ${Math.min(100, Math.round((downloaded / total) * 100))}%`
+          : "Downloading update…";
+      } else {
+        status.textContent = "Installing update…";
+      }
+    });
+    status.textContent = "Update installed. Restarting…";
+    await relaunch();
+  } catch (error) {
+    status.textContent = "Could not check for updates.";
+    if (interactive) toast(`Update failed: ${String(error)}`, "error");
+  } finally {
+    checkingForUpdates = false;
+    button.disabled = false;
+    button.textContent = "Check for updates";
+  }
+}
+
 $("#media-type").addEventListener("change", (event) => {
   selectedFormat = (event.currentTarget as HTMLSelectElement).value;
   const audioOnly = selectedFormat === "audio";
@@ -1909,6 +1980,7 @@ $("#destination").addEventListener("click", chooseDestination);
 $("#choose-binary").addEventListener("click", chooseBinary);
 $("#choose-cookies").addEventListener("click", chooseCookiesFile);
 $("#save-settings").addEventListener("click", saveSettings);
+$("#check-updates").addEventListener("click", () => void checkForUpdates());
 $("#format-cookie-settings").addEventListener("click", openCookieSettings);
 $("#settings-button").addEventListener("click", openSettingsDialog);
 $("#tool-status").addEventListener("click", openSettingsDialog);
@@ -2016,6 +2088,13 @@ async function initialize(): Promise<void> {
     await listen<DownloadEvent>("download-event", ({ payload }) => handleDownloadEvent(payload));
   }
   await checkTools();
+  if (isTauri()) {
+    const version = await getVersion();
+    $("#update-status").textContent = `Version ${version}. Updates are checked automatically.`;
+    window.setTimeout(() => void checkForUpdates(false), 1_500);
+  } else {
+    $("#update-status").textContent = "Updates are available in the installed desktop app.";
+  }
 }
 
 void initialize();
