@@ -1,10 +1,10 @@
-# Dolap — yt-dlp desktop wrapper plan
+# yt-dlp-ui — yt-dlp desktop wrapper plan
 
 ## Product direction
 
-Dolap is a cross-platform desktop UI for an existing `yt-dlp` installation. It should make the common path—paste, inspect, choose quality, download—obvious, while keeping powerful playlist and post-processing controls close at hand.
+yt-dlp-ui is a cross-platform desktop UI for an existing `yt-dlp` installation. It should make the common path—paste, inspect, choose quality, download—obvious, while keeping powerful playlist and post-processing controls close at hand.
 
-`yt-dlp` does not expose traditional subcommands. Its command surface is one executable with grouped options. Dolap maps those option groups into safe UI controls and keeps an optional advanced-arguments field for experienced users.
+`yt-dlp` does not expose traditional subcommands. Its command surface is one executable with grouped options. yt-dlp-ui maps those option groups into safe UI controls and keeps an optional advanced-arguments field for experienced users.
 
 ## Technology stack
 
@@ -74,7 +74,7 @@ This stack keeps the shipped UI lean, avoids bundling another browser engine, an
 
 ## Executable discovery
 
-At startup, Dolap checks:
+At startup, yt-dlp-ui checks:
 
 1. A user-selected executable path saved in app settings.
 2. `yt-dlp` on the GUI process `PATH`.
@@ -93,9 +93,8 @@ If discovery fails, the UI remains usable in preview mode and clearly asks the u
 
 ## Guardrails
 
-- Dolap does not bypass DRM or access controls.
+- yt-dlp-ui does not bypass DRM or access controls.
 - Users are responsible for download rights and platform terms.
 - No arbitrary shell execution; all process arguments are passed directly.
-- Secrets/cookies are handled by `yt-dlp` and never written to Dolap logs.
+- Secrets/cookies are handled by `yt-dlp` and never written to yt-dlp-ui logs.
 - Raw arguments reject process-control options that would undermine progress parsing or execute external commands.
-

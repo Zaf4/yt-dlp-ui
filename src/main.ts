@@ -162,9 +162,9 @@ const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
   <div class="app-shell">
     <header class="topbar" data-tauri-drag-region>
-      <a class="brand" href="#" aria-label="Dolap home">
+      <a class="brand" href="#" aria-label="yt-dlp-ui home">
         <span class="brand-mark">${icons.mark}</span>
-        <span>Dolap</span>
+        <span>yt-dlp-ui</span>
       </a>
       <div class="topbar-actions">
         <button class="status-pill" id="tool-status" type="button" aria-label="Tool status">
@@ -277,7 +277,7 @@ app.innerHTML = `
                   <label><span>Filename compatibility</span><span class="select-wrap"><select id="filename-mode"><option value="unicode">Standard Unicode</option><option value="windows">Windows-safe</option><option value="ascii">ASCII only</option></select>${icons.chevron}</span></label>
                   <label><span>Maximum filename length</span><input id="trim-filenames" type="number" min="0" max="240" placeholder="No limit" /></label>
                   <label class="compact-toggle"><span><strong>Remux final video</strong><small>Guarantee the selected container when possible</small></span><input id="remux-video" type="checkbox" checked /><i></i></label>
-                  <label class="wide"><span>Filename template</span><input id="output-template" type="text" placeholder="Use Dolap’s playlist-aware default" /></label>
+                  <label class="wide"><span>Filename template</span><input id="output-template" type="text" placeholder="Use yt-dlp-ui’s playlist-aware default" /></label>
                 </div>
               </section>
               <section class="customize-section">
@@ -362,13 +362,13 @@ app.innerHTML = `
         <button class="icon-button" value="cancel" aria-label="Close settings">${icons.close}</button>
       </div>
       <div class="settings-section">
-        <label><span>Appearance</span><small>Follow your system appearance or keep Dolap in one theme.</small></label>
+        <label><span>Appearance</span><small>Follow your system appearance or keep yt-dlp-ui in one theme.</small></label>
         <div class="settings-grid">
           <label class="wide"><span>Theme</span><span class="select-wrap"><select id="settings-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>${icons.chevron}</span></label>
         </div>
       </div>
       <div class="settings-section">
-        <label><span>yt-dlp executable</span><small>Dolap checks your PATH and common install locations automatically.</small></label>
+        <label><span>yt-dlp executable</span><small>yt-dlp-ui checks your PATH and common install locations automatically.</small></label>
         <div class="path-picker"><input id="yt-dlp-path" type="text" placeholder="Automatically detected" /><button id="choose-binary" type="button">Browse</button></div>
       </div>
       <div class="tool-checks">
@@ -430,7 +430,7 @@ const defaultSettings: Settings = {
   socketTimeout: 0,
   impersonate: "",
 };
-const stored = localStorage.getItem("dolap.settings");
+const stored = localStorage.getItem("yt-dlp-ui.settings");
 const settings: Settings = stored
   ? { ...defaultSettings, ...(JSON.parse(stored) as Partial<Settings>) }
   : { ...defaultSettings };
@@ -1407,7 +1407,7 @@ async function inspectFirstUrl(): Promise<void> {
       inspected = {
         _type: "playlist",
         title: "A beautifully organized playlist",
-        uploader: "Dolap preview",
+        uploader: "yt-dlp-ui preview",
         playlist_count: 12,
         entries: Array.from({ length: 12 }, () => ({ duration: 240 })),
       };
@@ -1686,7 +1686,7 @@ async function startDownload(): Promise<void> {
     ? (document.querySelector("#playlist-mode") as HTMLSelectElement).value
     : "single";
   const archivePath = (document.querySelector("#use-archive") as HTMLInputElement).checked
-    ? `${settings.outputDir.replace(/[\\/]$/, "")}/.dolap-download-archive.txt`
+    ? `${settings.outputDir.replace(/[\\/]$/, "")}/.yt-dlp-ui-download-archive.txt`
     : null;
   const request = {
     jobId: null as string | null,
@@ -1769,7 +1769,7 @@ async function startDownload(): Promise<void> {
 
 async function chooseDestination(): Promise<void> {
   if (!isTauri()) {
-    settings.outputDir = "/Users/you/Downloads/Dolap";
+    settings.outputDir = "/Users/you/Downloads/yt-dlp-ui";
   } else {
     const selection = await open({ directory: true, multiple: false, defaultPath: settings.outputDir || undefined });
     if (typeof selection !== "string") return;
@@ -1777,7 +1777,7 @@ async function chooseDestination(): Promise<void> {
   }
   destinationPath.textContent = settings.outputDir;
   destinationPath.previousElementSibling!.textContent = baseName(settings.outputDir);
-  localStorage.setItem("dolap.settings", JSON.stringify(settings));
+  localStorage.setItem("yt-dlp-ui.settings", JSON.stringify(settings));
   resetDownloadView("Destination changed. Ready for a new download.");
 }
 
@@ -1863,7 +1863,7 @@ async function saveSettings(): Promise<void> {
   settings.limitRate = (document.querySelector("#settings-limit-rate") as HTMLInputElement).value.trim();
   settings.socketTimeout = Number((document.querySelector("#settings-socket-timeout") as HTMLInputElement).value) || 0;
   settings.impersonate = (document.querySelector("#settings-impersonate") as HTMLInputElement).value.trim();
-  localStorage.setItem("dolap.settings", JSON.stringify(settings));
+  localStorage.setItem("yt-dlp-ui.settings", JSON.stringify(settings));
   applyTheme(settings.theme);
   updateFormatAccessNotice();
   await checkTools();

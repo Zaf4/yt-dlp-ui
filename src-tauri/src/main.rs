@@ -1,3 +1,3 @@
 fn main() {
-    dolap_lib::run();
+    yt_dlp_ui_lib::run();
 }

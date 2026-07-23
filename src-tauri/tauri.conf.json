@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Dolap",
+  "productName": "yt-dlp-ui",
   "version": "0.1.0",
-  "identifier": "com.datavil.dolap",
+  "identifier": "com.datavil.yt-dlp-ui",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Dolap",
+        "title": "yt-dlp-ui",
         "width": 1180,
         "height": 780,
         "minWidth": 900,

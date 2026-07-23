@@ -1,5 +1,5 @@
 {
-  "name": "dolap",
+  "name": "yt-dlp-ui",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -20,4 +20,3 @@
     "vite": "^7.0.0"
   }
 }
-

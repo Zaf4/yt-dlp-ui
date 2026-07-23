@@ -410,7 +410,7 @@ fn parse_advanced_args(value: Option<&str>) -> Result<Vec<String>, String> {
         BLOCKED.contains(&name)
     }) {
         return Err(format!(
-            "{argument} is managed or blocked by Dolap and cannot be used as an advanced argument."
+            "{argument} is managed or blocked by yt-dlp-ui and cannot be used as an advanced argument."
         ));
     }
     Ok(args)
@@ -532,11 +532,11 @@ fn build_download_args(request: &DownloadRequest) -> Result<Vec<String>, String>
         "--fragment-retries".into(),
         "10".into(),
         "--progress-template".into(),
-        "download:DOLAP_PROGRESS|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s|%(info.playlist_index)s|%(info.playlist_count)s|%(progress.speed)s|%(info.vcodec)s|%(info.acodec)s|%(info.format_id)s|%(info.title)s".into(),
+        "download:YT_DLP_UI_PROGRESS|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s|%(info.playlist_index)s|%(info.playlist_count)s|%(progress.speed)s|%(info.vcodec)s|%(info.acodec)s|%(info.format_id)s|%(info.title)s".into(),
         "--progress-template".into(),
-        "postprocess:DOLAP_POSTPROCESS|%(info.title)s".into(),
+        "postprocess:YT_DLP_UI_POSTPROCESS|%(info.title)s".into(),
         "--print".into(),
-        "after_move:DOLAP_FILE|%(filepath)s".into(),
+        "after_move:YT_DLP_UI_FILE|%(filepath)s".into(),
         "-P".into(),
         request.output_dir.trim().into(),
     ];
@@ -719,8 +719,8 @@ fn base_event(job_id: &str, kind: &str, message: impl Into<String>) -> DownloadE
 }
 
 fn parse_output_event(job_id: &str, line: &str) -> DownloadEvent {
-    if let Some(marker) = line.find("DOLAP_PROGRESS|") {
-        let rest = &line[marker + "DOLAP_PROGRESS|".len()..];
+    if let Some(marker) = line.find("YT_DLP_UI_PROGRESS|") {
+        let rest = &line[marker + "YT_DLP_UI_PROGRESS|".len()..];
         let parts: Vec<&str> = rest.splitn(13, '|').collect();
         let downloaded_bytes = parts
             .get(1)
@@ -765,14 +765,14 @@ fn parse_output_event(job_id: &str, line: &str) -> DownloadEvent {
             path: None,
         };
     }
-    if let Some(marker) = line.find("DOLAP_FILE|") {
-        let path = &line[marker + "DOLAP_FILE|".len()..];
+    if let Some(marker) = line.find("YT_DLP_UI_FILE|") {
+        let path = &line[marker + "YT_DLP_UI_FILE|".len()..];
         let mut event = base_event(job_id, "file", "File completed");
         event.path = Some(path.trim().to_string());
         return event;
     }
-    if let Some(marker) = line.find("DOLAP_POSTPROCESS|") {
-        let title = &line[marker + "DOLAP_POSTPROCESS|".len()..];
+    if let Some(marker) = line.find("YT_DLP_UI_POSTPROCESS|") {
+        let title = &line[marker + "YT_DLP_UI_POSTPROCESS|".len()..];
         let mut event = base_event(job_id, "phase", "Post-processing");
         event.phase = Some("merge".into());
         event.title = Some(title.trim().to_string());
@@ -970,7 +970,7 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running Dolap");
+        .expect("error while running yt-dlp-ui");
 }
 
 #[cfg(test)]
@@ -1108,7 +1108,7 @@ mod tests {
     fn parses_structured_progress() {
         let event = parse_output_event(
             "job-1",
-            "[download] DOLAP_PROGRESS| 42.3%|423000|1000000|NA|2.1MiB/s|00:12|3|10|2200000.5|av01.0.12M.08|none|401|A useful title",
+            "[download] YT_DLP_UI_PROGRESS| 42.3%|423000|1000000|NA|2.1MiB/s|00:12|3|10|2200000.5|av01.0.12M.08|none|401|A useful title",
         );
         assert_eq!(event.kind, "progress");
         assert_eq!(event.percent, Some(42.3));
@@ -1124,14 +1124,14 @@ mod tests {
     fn identifies_audio_progress() {
         let event = parse_output_event(
             "job-1",
-            "DOLAP_PROGRESS|50.0%|500|1000|NA|128KiB/s|00:01|NA|NA|131072|none|opus|251|Turkish audio",
+            "YT_DLP_UI_PROGRESS|50.0%|500|1000|NA|128KiB/s|00:01|NA|NA|131072|none|opus|251|Turkish audio",
         );
         assert_eq!(event.phase.as_deref(), Some("audio"));
     }
 
     #[test]
     fn identifies_post_processing_phase() {
-        let event = parse_output_event("job-1", "DOLAP_POSTPROCESS|A useful title");
+        let event = parse_output_event("job-1", "YT_DLP_UI_POSTPROCESS|A useful title");
         assert_eq!(event.kind, "phase");
         assert_eq!(event.phase.as_deref(), Some("merge"));
         assert_eq!(event.title.as_deref(), Some("A useful title"));
