@@ -522,6 +522,12 @@ fn build_download_args(request: &DownloadRequest) -> Result<Vec<String>, String>
     let mut args = vec![
         "--newline".into(),
         "--no-color".into(),
+        // Force atomic saves: yt-dlp writes to a `.part` file and only renames
+        // it to the final name once the download finishes. Passing `--part`
+        // explicitly guarantees this even if the user's yt-dlp config sets
+        // `--no-part`, so a cancelled or failed download never leaves a
+        // truncated file at the final path.
+        "--part".into(),
         // `--print after_move:...` enables yt-dlp's quiet mode. Explicitly
         // restore progress output so the structured progress template is
         // emitted while the download is running.
@@ -940,6 +946,11 @@ async fn start_download(
 }
 
 #[tauri::command]
+fn paths_exist(paths: Vec<String>) -> Vec<bool> {
+    paths.iter().map(|path| Path::new(path).exists()).collect()
+}
+
+#[tauri::command]
 async fn cancel_download(state: State<'_, Arc<AppState>>, job_id: String) -> Result<(), String> {
     let jobs = state.jobs.lock().await;
     let sender = jobs
@@ -963,7 +974,8 @@ pub fn run() {
             inspect_url,
             estimate_playlist_size,
             start_download,
-            cancel_download
+            cancel_download,
+            paths_exist
         ])
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -1030,6 +1042,7 @@ mod tests {
     fn builds_playlist_and_format_arguments() {
         let args = build_download_args(&request()).unwrap();
         assert!(args.contains(&"--progress".to_string()));
+        assert!(args.contains(&"--part".to_string()));
         assert!(args
             .windows(2)
             .any(|pair| pair == ["--playlist-items", "1:5"]));
@@ -1137,6 +1150,13 @@ mod tests {
         assert_eq!(event.kind, "phase");
         assert_eq!(event.phase.as_deref(), Some("merge"));
         assert_eq!(event.title.as_deref(), Some("A useful title"));
+    }
+
+    #[test]
+    fn reports_existing_and_missing_paths() {
+        let existing = env!("CARGO_MANIFEST_DIR").to_string();
+        let missing = format!("{existing}/definitely-not-a-real-file-xyz.mp4");
+        assert_eq!(paths_exist(vec![existing, missing]), vec![true, false]);
     }
 
     #[test]

@@ -4,7 +4,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
-import { openPath } from "@tauri-apps/plugin-opener";
+import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
 
@@ -108,8 +108,19 @@ type Settings = {
   impersonate: string;
 };
 
-type DownloadStatus = "idle" | "running" | "complete" | "partial" | "skipped" | "failed";
+type DownloadStatus = "idle" | "running" | "paused" | "complete" | "partial" | "skipped" | "failed";
 type DownloadPhase = "video" | "audio" | "merge";
+
+type LogTone = "default" | "error" | "success";
+type LogEntry = { message: string; tone: LogTone; time: string };
+
+type HistoryEntry = {
+  title: string;
+  path: string;
+  kind: "video" | "audio";
+  status: DownloadStatus;
+  date: number;
+};
 
 type DownloadView = {
   status: DownloadStatus;
@@ -140,6 +151,9 @@ type DownloadTab = {
   sizeEstimated: boolean;
   controls: Record<string, ControlValue>;
   download: DownloadView;
+  log: LogEntry[];
+  lastRequest: Record<string, unknown> | null;
+  paused: boolean;
 };
 
 const icons = {
@@ -158,6 +172,11 @@ const icons = {
   video: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3V9Z"/></svg>`,
   audio: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10v4h3l4 3V7L8 10H5Z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11"/></svg>`,
   merge: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h4a3 3 0 0 1 3 3v8a3 3 0 0 0 3 3h4M5 19h4a3 3 0 0 0 3-3V8a3 3 0 0 1 3-3h4"/><path d="m17 3 2 2-2 2m0 10 2 2-2 2"/></svg>`,
+  history: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1M3.5 4.8v3.4h3.4"/><path d="M12 7.5V12l3 2"/></svg>`,
+  pause: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="3.5" height="14" rx="1.2"/><rect x="13.5" y="5" width="3.5" height="14" rx="1.2"/></svg>`,
+  play: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5Z"/></svg>`,
+  reveal: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5h7l2 2h9v8.8a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 18.3V7.5Z"/><path d="M12 19v-6m-2.5 2.5L12 12l2.5 2.5"/></svg>`,
+  file: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M13 3v5h5"/></svg>`,
 };
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
@@ -174,6 +193,7 @@ app.innerHTML = `
           <span class="status-dot checking"></span>
           <span>Checking tools</span>
         </button>
+        <button class="icon-button" id="history-button" type="button" aria-label="Download history" title="Download history">${icons.history}</button>
         <button class="icon-button" id="settings-button" type="button" aria-label="Open settings">${icons.settings}</button>
       </div>
     </header>
@@ -194,11 +214,12 @@ app.innerHTML = `
 
           <div class="url-field">
             <span class="field-icon">${icons.link}</span>
-            <input id="urls" type="url" inputmode="url" autocomplete="url" placeholder="Paste a video or playlist URL…" spellcheck="false" aria-label="Video or playlist URL" />
+            <textarea id="urls" rows="1" inputmode="url" placeholder="Paste one or more video or playlist URLs…" spellcheck="false" aria-label="Video or playlist URLs"></textarea>
             <button class="inspect-button" id="inspect-button" type="button">
               ${icons.search}<span>Inspect</span>
             </button>
           </div>
+          <div class="url-hint hidden" id="url-hint" aria-live="polite"></div>
 
           <div class="media-preview is-empty" id="media-preview">
             <div class="preview-art">
@@ -280,7 +301,7 @@ app.innerHTML = `
                   <label><span>Filename compatibility</span><span class="select-wrap"><select id="filename-mode"><option value="unicode">Standard Unicode</option><option value="windows">Windows-safe</option><option value="ascii">ASCII only</option></select>${icons.chevron}</span></label>
                   <label><span>Maximum filename length</span><input id="trim-filenames" type="number" min="0" max="240" placeholder="No limit" /></label>
                   <label class="compact-toggle"><span><strong>Remux final video</strong><small>Guarantee the selected container when possible</small></span><input id="remux-video" type="checkbox" checked /><i></i></label>
-                  <label class="wide"><span>Filename template</span><input id="output-template" type="text" placeholder="Use yt-dlp-ui’s playlist-aware default" /></label>
+                  <label class="wide"><span>Filename template</span><input id="output-template" type="text" placeholder="Use yt-dlp-ui’s playlist-aware default" /><small class="template-preview" id="template-preview"></small></label>
                 </div>
               </section>
               <section class="customize-section">
@@ -351,8 +372,28 @@ app.innerHTML = `
           <button class="primary-action" id="download-button" type="button">
             <span>Start download</span>${icons.download}
           </button>
-          <button class="cancel-action hidden" id="cancel-button" type="button">${icons.stop}<span>Cancel download</span></button>
+          <button class="primary-action resume-action hidden" id="resume-button" type="button">
+            <span>Resume download</span>${icons.play}
+          </button>
+          <div class="running-actions hidden" id="running-actions">
+            <button class="pause-action" id="pause-button" type="button">${icons.pause}<span>Pause</span></button>
+            <button class="cancel-action" id="cancel-button" type="button">${icons.stop}<span>Cancel</span></button>
+          </div>
+          <div class="result-actions hidden" id="result-actions">
+            <button class="ghost-action" id="reveal-button" type="button">${icons.reveal}<span>Show in folder</span></button>
+            <button class="ghost-action hidden" id="open-file-button" type="button">${icons.file}<span>Open file</span></button>
+          </div>
 
+          <div class="download-hint hidden" id="download-hint">
+            <span class="download-hint-icon">${icons.settings}</span>
+            <span id="download-hint-copy"></span>
+            <button id="download-hint-action" type="button">Cookie settings</button>
+          </div>
+
+          <details class="extras log-panel" id="log-panel">
+            <summary><span>Activity log</span><span class="extras-summary" id="log-summary">No activity yet</span>${icons.chevron}</summary>
+            <div class="log-body" id="log-body"><p class="log-empty">Activity from yt-dlp will appear here.</p></div>
+          </details>
         </aside>
       </div>
     </main>
@@ -403,15 +444,37 @@ app.innerHTML = `
     </form>
   </dialog>
 
+  <dialog class="settings-dialog history-dialog" id="history-dialog">
+    <div class="dialog-heading">
+      <div><h2>Download history</h2></div>
+      <div class="history-heading-actions">
+        <button class="secondary-button" id="clear-history" type="button">Clear</button>
+        <button class="icon-button" id="close-history" aria-label="Close history">${icons.close}</button>
+      </div>
+    </div>
+    <div class="history-list" id="history-list"></div>
+  </dialog>
+
+  <dialog class="settings-dialog update-dialog" id="update-dialog">
+    <div class="dialog-heading">
+      <div><h2>Update available</h2></div>
+    </div>
+    <p class="update-dialog-lead" id="update-dialog-lead"></p>
+    <pre class="update-dialog-notes hidden" id="update-dialog-notes"></pre>
+    <div class="dialog-actions">
+      <button class="secondary-button" id="update-later" type="button">Later</button>
+      <button class="primary-small" id="update-install" type="button">Install &amp; restart</button>
+    </div>
+  </dialog>
+
   <div class="toast-region" id="toast-region" aria-live="polite"></div>
 `;
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const settingsDialog = $("#settings-dialog") as HTMLDialogElement;
-const urlsInput = $("#urls") as HTMLInputElement;
+const urlsInput = $("#urls") as HTMLTextAreaElement;
 const destinationPath = $("#destination-path");
 const downloadButton = $("#download-button") as HTMLButtonElement;
-const cancelButton = $("#cancel-button") as HTMLButtonElement;
 const ring = document.querySelector<SVGCircleElement>(".ring-value")!;
 const ringLength = 2 * Math.PI * 53;
 
@@ -501,6 +564,9 @@ function createDownloadTab(controls: Record<string, ControlValue> = captureContr
     sizeEstimated: false,
     controls: structuredClone(controls),
     download: freshDownloadView(),
+    log: [],
+    lastRequest: null,
+    paused: false,
   };
 }
 
@@ -565,6 +631,17 @@ function applyControls(tab: DownloadTab): void {
   }
 }
 
+const AUTH_ERROR_PATTERNS = /\b403\b|forbidden|sign in to confirm|confirm you.?re not a bot|\bnot a bot\b|use --cookies|cookies-from-browser|members-only|private video|join this channel|age-restricted|sign in to confirm your age|this video is only available|login required|requires (?:a )?login/i;
+
+function downloadFailureHint(tab: DownloadTab): string | null {
+  const matched = tab.log.some((entry) => entry.tone === "error" && AUTH_ERROR_PATTERNS.test(entry.message));
+  if (!matched) return null;
+  if (settings.cookiesBrowser || settings.cookiesFile) {
+    return "This looks like a sign-in or anti-bot block. Your cookies may have expired — sign in to that browser again, or try the Impersonate client option in Settings.";
+  }
+  return "This looks like a sign-in or anti-bot block (e.g. HTTP 403). Turning on browser cookies in Settings often fixes it.";
+}
+
 function renderDownloadView(tab: DownloadTab): void {
   const view = tab.download;
   const panel = $("#download-state");
@@ -582,8 +659,21 @@ function renderDownloadView(tab: DownloadTab): void {
   $("#progress-speed").textContent = view.speed;
   $("#progress-eta").textContent = view.eta;
   $("#byte-progress").textContent = view.bytes;
-  downloadButton.classList.toggle("hidden", Boolean(tab.jobId));
-  cancelButton.classList.toggle("hidden", !tab.jobId);
+  const running = Boolean(tab.jobId);
+  const paused = tab.paused && !running;
+  const finished = view.status === "complete" || view.status === "partial" || view.status === "skipped";
+  const hint = downloadFailureHint(tab);
+  const showHint = !running && (view.status === "failed" || view.status === "partial") && Boolean(hint);
+  $("#download-hint").classList.toggle("hidden", !showHint);
+  if (showHint) $("#download-hint-copy").textContent = hint!;
+  downloadButton.classList.toggle("hidden", running || paused);
+  $("#resume-button").classList.toggle("hidden", !paused);
+  $("#running-actions").classList.toggle("hidden", !running);
+  $("#result-actions").classList.toggle("hidden", running || paused || !finished);
+  $("#open-file-button").classList.toggle("hidden", !tab.completedPath);
+  downloadButton.querySelector("span")!.textContent =
+    finished || view.status === "failed" ? "Download again" : "Start download";
+  renderLog(tab);
 }
 
 function restoreTab(tab: DownloadTab): void {
@@ -593,6 +683,8 @@ function restoreTab(tab: DownloadTab): void {
   currentJobId = tab.jobId;
   completedPath = tab.completedPath;
   urlsInput.value = tab.url;
+  autosizeUrls();
+  updateUrlHint();
   (document.querySelector("#media-type") as HTMLSelectElement).value = selectedFormat;
   configureOutputFormat(selectedFormat === "audio");
   resetMediaPreview();
@@ -660,6 +752,7 @@ function closeDownloadTab(tabId: string): void {
   }
 }
 
+applyStoredDefaults();
 const initialTab = createDownloadTab();
 tabs.push(initialTab);
 activeTabId = initialTab.id;
@@ -1178,6 +1271,43 @@ function refreshMediaStats(): void {
   if (node && mediaInfo) node.innerHTML = mediaStatsHtml(mediaInfo);
 }
 
+function fillOutputTemplate(template: string, values: Record<string, string>): string {
+  return template.replace(/%\(([a-z_]+)(?:,[^)]*)?\)([0-9]*)([sd])/gi, (_match, key: string, pad: string, type: string) => {
+    const value = values[key] ?? key;
+    if (type === "d") {
+      const number = Number(value) || 0;
+      return pad ? String(number).padStart(Number(pad), "0") : String(number);
+    }
+    return value;
+  });
+}
+
+function renderTemplatePreview(): void {
+  const element = document.querySelector<HTMLElement>("#template-preview");
+  if (!element) return;
+  const input = document.querySelector("#output-template") as HTMLInputElement;
+  const template = input.value.trim() || (isPlaylist()
+    ? "%(playlist_title,playlist|Downloads)s/%(playlist_index)03d - %(title)s [%(id)s].%(ext)s"
+    : "%(title)s [%(id)s].%(ext)s");
+  const ext = selectedFormat === "audio"
+    ? (document.querySelector("#audio-format") as HTMLSelectElement).value
+    : selectedVideoContainer;
+  const representative = mediaInfo ? representativeMedia(mediaInfo) : null;
+  const info = representative as (MediaInfo & { id?: string }) | null;
+  const title = mediaInfo?.title ?? info?.title ?? "Never Gonna Give You Up";
+  const values: Record<string, string> = {
+    title,
+    id: info?.id ?? "dQw4w9WgXcQ",
+    ext,
+    uploader: mediaInfo?.uploader ?? info?.uploader ?? "Rick Astley",
+    channel: mediaInfo?.channel ?? info?.channel ?? "Rick Astley",
+    playlist_title: mediaInfo?.title ?? "My Playlist",
+    playlist: mediaInfo?.title ?? "My Playlist",
+    playlist_index: "1",
+  };
+  element.textContent = `Example: ${fillOutputTemplate(template, values)}`;
+}
+
 function updateSummary(): void {
   const quality = selectedQualityLabel();
   $("#summary-quality").textContent = quality;
@@ -1205,6 +1335,8 @@ function updateSummary(): void {
   ].filter(Boolean);
   $("#summary-extras").textContent = extras.length ? extras.join(", ") : "None";
   refreshMediaStats();
+  renderTemplatePreview();
+  persistDefaults();
 }
 
 function toast(message: string, tone: "default" | "error" | "success" = "default"): void {
@@ -1219,9 +1351,113 @@ function toast(message: string, tone: "default" | "error" | "success" = "default
   }, 3600);
 }
 
-function log(message: string, tone: "default" | "error" | "success" = "default"): void {
-  void message;
-  void tone;
+const MAX_LOG_ENTRIES = 400;
+
+function appendLog(tab: DownloadTab, message: string, tone: LogTone = "default"): void {
+  const text = message.trim();
+  if (!text) return;
+  const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  tab.log.push({ message: text, tone, time });
+  if (tab.log.length > MAX_LOG_ENTRIES) tab.log.splice(0, tab.log.length - MAX_LOG_ENTRIES);
+  if (tab.id === activeTabId) renderLog(tab);
+}
+
+function log(message: string, tone: LogTone = "default"): void {
+  appendLog(activeTab(), message, tone);
+}
+
+function renderLog(tab: DownloadTab): void {
+  const body = $("#log-body");
+  const summary = $("#log-summary");
+  if (!tab.log.length) {
+    body.innerHTML = `<p class="log-empty">Activity from yt-dlp will appear here.</p>`;
+    summary.textContent = "No activity yet";
+    return;
+  }
+  const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 48;
+  body.innerHTML = tab.log
+    .map((entry) => `<div class="log-line ${entry.tone}"><span class="log-time">${escapeHtml(entry.time)}</span><span class="log-text">${escapeHtml(entry.message)}</span></div>`)
+    .join("");
+  const errors = tab.log.filter((entry) => entry.tone === "error").length;
+  summary.textContent = errors
+    ? `${tab.log.length} lines · ${errors} error${errors === 1 ? "" : "s"}`
+    : `${tab.log.length} lines`;
+  if (atBottom) body.scrollTop = body.scrollHeight;
+}
+
+const HISTORY_KEY = "yt-dlp-ui.history";
+let downloadHistory: HistoryEntry[] = loadHistory();
+
+function loadHistory(): HistoryEntry[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    return raw ? (JSON.parse(raw) as HistoryEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHistory(): void {
+  downloadHistory = downloadHistory.slice(0, 100);
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(downloadHistory));
+}
+
+function addHistoryEntry(tab: DownloadTab): void {
+  if (!tab.completedPath) return;
+  downloadHistory.unshift({
+    title: tab.mediaInfo?.title ?? baseName(tab.completedPath),
+    path: tab.completedPath,
+    kind: tab.selectedFormat === "audio" ? "audio" : "video",
+    status: tab.download.status,
+    date: Date.now(),
+  });
+  saveHistory();
+}
+
+const DEFAULTS_KEY = "yt-dlp-ui.defaults";
+const NON_DEFAULT_CONTROLS = new Set([
+  "video-format", "audio-track", "available-subtitles", "playlist-items",
+  "playlist-mode", "date-after", "date-before", "max-downloads",
+]);
+
+function loadDefaults(): Record<string, ControlValue> | null {
+  try {
+    const raw = localStorage.getItem(DEFAULTS_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, ControlValue>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function persistDefaults(): void {
+  const controls = captureControls();
+  for (const id of NON_DEFAULT_CONTROLS) delete controls[id];
+  localStorage.setItem(DEFAULTS_KEY, JSON.stringify(controls));
+}
+
+function applyStoredDefaults(): void {
+  const defaults = loadDefaults();
+  if (!defaults) return;
+  for (const [id, stored] of Object.entries(defaults)) {
+    if (NON_DEFAULT_CONTROLS.has(id)) continue;
+    const control = document.getElementById(id);
+    if (control instanceof HTMLInputElement && control.type === "checkbox") {
+      if (stored.checked !== undefined) control.checked = stored.checked;
+    } else if (control instanceof HTMLInputElement) {
+      if (stored.value !== undefined) control.value = stored.value;
+    } else if (control instanceof HTMLSelectElement && stored.value !== undefined) {
+      if ([...control.options].some((option) => option.value === stored.value)) control.value = stored.value;
+    }
+  }
+  const mediaType = (document.querySelector("#media-type") as HTMLSelectElement).value;
+  selectedFormat = mediaType;
+  const audioOnly = mediaType === "audio";
+  const container = (document.querySelector("#container") as HTMLSelectElement).value;
+  if (!audioOnly && ["mp4", "mkv", "webm"].includes(container)) selectedVideoContainer = container;
+  configureOutputFormat(audioOnly);
+  (document.querySelector("#video-format") as HTMLSelectElement).disabled = audioOnly;
+  (document.querySelector("#audio-format") as HTMLSelectElement).disabled = !audioOnly;
+  (document.querySelector("#audio-quality") as HTMLSelectElement).disabled = !audioOnly;
 }
 
 function setToolStatus(status: DependencyStatus): void {
@@ -1268,8 +1504,24 @@ async function checkTools(): Promise<void> {
 }
 
 function getUrls(): string[] {
-  const url = urlsInput.value.trim();
-  return url ? [url] : [];
+  return urlsInput.value.split(/\s+/).map((url) => url.trim()).filter(Boolean);
+}
+
+function autosizeUrls(): void {
+  urlsInput.style.height = "auto";
+  urlsInput.style.height = `${Math.min(urlsInput.scrollHeight, 132)}px`;
+}
+
+function updateUrlHint(): void {
+  const count = getUrls().length;
+  const hint = $("#url-hint");
+  if (count > 1) {
+    hint.classList.remove("hidden");
+    hint.textContent = `${count} links queued — inspection previews the first; download fetches all.`;
+  } else {
+    hint.classList.add("hidden");
+    hint.textContent = "";
+  }
 }
 
 function renderMedia(info: MediaInfo): void {
@@ -1293,6 +1545,15 @@ function renderMedia(info: MediaInfo): void {
     </div>
     <span class="inspection-check">✓</span>
   `;
+  const thumbImg = preview.querySelector<HTMLImageElement>(".thumbnail img");
+  if (thumbImg) {
+    thumbImg.addEventListener("error", () => {
+      const holder = thumbImg.closest(".thumbnail");
+      if (!holder) return;
+      holder.classList.remove("has-image");
+      holder.innerHTML = `${icons.sparkle}${representative.duration ? `<span>${formatDuration(representative.duration)}</span>` : ""}`;
+    }, { once: true });
+  }
   const playlistFound = isPlaylist(info);
   $("#playlist-controls").classList.toggle("hidden", !playlistFound);
   $("#playlist-customization").classList.toggle("hidden", !playlistFound);
@@ -1576,7 +1837,7 @@ function handleDownloadEvent(event: DownloadEvent): void {
   switch (event.kind) {
     case "started":
       setDownloadState("running", "Starting download", "yt-dlp is preparing your media…", undefined, tab);
-      log(event.message);
+      appendLog(tab, event.message);
       break;
     case "progress": {
       const itemPercent = event.percent ?? 0;
@@ -1615,10 +1876,10 @@ function handleDownloadEvent(event: DownloadEvent): void {
         tab.completedPath = event.path;
         if (tab.id === activeTabId) completedPath = event.path;
       }
-      log(`Saved ${event.path ? baseName(event.path) : "file"}`, "success");
+      appendLog(tab, `Saved ${event.path ? baseName(event.path) : "file"}`, "success");
       break;
     case "error-line":
-      log(event.message, "error");
+      appendLog(tab, event.message, "error");
       break;
     case "log":
       if (/\[Merger\]/.test(event.message)) {
@@ -1626,37 +1887,43 @@ function handleDownloadEvent(event: DownloadEvent): void {
       } else if (/\[ExtractAudio\]/.test(event.message)) {
         setDownloadState("running", "Processing audio", "Converting the selected audio track…", "audio", tab);
       }
-      if (/\[(download|Merger|ExtractAudio|Metadata|EmbedThumbnail)\]/.test(event.message)) log(event.message);
+      if (/\[(download|Merger|ExtractAudio|Metadata|EmbedThumbnail)\]/.test(event.message)) appendLog(tab, event.message);
       break;
     case "completed":
       setProgress(100, tab);
       setDownloadState("complete", "Download complete", tab.completedPath ? baseName(tab.completedPath) : "Everything was saved successfully.", undefined, tab);
       finishDownload(tab);
+      addHistoryEntry(tab);
       toast("Download complete.", "success");
-      log(event.message, "success");
+      appendLog(tab, event.message, "success");
       break;
     case "partial":
       setDownloadState("partial", "Partially complete", event.message, undefined, tab);
       finishDownload(tab);
+      addHistoryEntry(tab);
       toast(event.message, "error");
-      log(event.message, "error");
+      appendLog(tab, event.message, "error");
       break;
     case "skipped":
       setDownloadState("skipped", "Already downloaded", "The existing file was left unchanged.", undefined, tab);
       finishDownload(tab);
       toast(event.message);
-      log(event.message);
+      appendLog(tab, event.message);
       break;
     case "failed":
       setDownloadState("failed", "Download stopped", event.message, undefined, tab);
       finishDownload(tab);
       toast(event.message, "error");
-      log(event.message, "error");
+      appendLog(tab, event.message, "error");
       break;
     case "cancelled":
-      setDownloadState("idle", "Download cancelled", "Your partial files were left in place so you can resume.", undefined, tab);
+      if (tab.paused) {
+        setDownloadState("paused", "Download paused", "Resume to continue from your partial files.", undefined, tab);
+      } else {
+        setDownloadState("idle", "Download cancelled", "Your partial files were left in place so you can resume.", undefined, tab);
+      }
       finishDownload(tab);
-      log(event.message);
+      appendLog(tab, tab.paused ? "Download paused" : event.message);
       break;
   }
 }
@@ -1668,6 +1935,19 @@ function finishDownload(tab: DownloadTab): void {
     renderDownloadView(tab);
   }
   renderTabs();
+}
+
+function simulatePreviewDownload(tab: DownloadTab, jobId: string): void {
+  let percent = 0;
+  const timer = window.setInterval(() => {
+    percent += 4;
+    handleDownloadEvent({ jobId, kind: "progress", message: "Downloading", percent, downloadedBytes: percent * 1_200_000, totalBytes: 120_000_000, speed: "6.4 MiB/s", eta: `${Math.max(0, 25 - Math.floor(percent / 4))}s`, title: tab.mediaInfo?.title ?? "Preview download" });
+    if (percent >= 100) {
+      window.clearInterval(timer);
+      handleDownloadEvent({ jobId, kind: "file", message: "File completed", path: `${settings.outputDir}/${tab.mediaInfo?.title ?? "Preview download"}.mp4` });
+      handleDownloadEvent({ jobId, kind: "completed", message: "Download complete" });
+    }
+  }, 160);
 }
 
 async function startDownload(): Promise<void> {
@@ -1743,29 +2023,25 @@ async function startDownload(): Promise<void> {
 
   tab.completedPath = null;
   completedPath = null;
+  tab.paused = false;
+  tab.log = [];
   tab.download.speed = "—";
   tab.download.eta = "—";
   tab.download.bytes = "Waiting for size information…";
   setProgress(0, tab);
-  setDownloadState("running", "Preparing download", "1 link queued", undefined, tab);
+  setDownloadState("running", "Preparing download", `${urls.length} link${urls.length === 1 ? "" : "s"} queued`, undefined, tab);
   const jobId = `${isTauri() ? "job" : "preview-job"}-${Date.now()}-${tab.id}`;
   tab.jobId = jobId;
   currentJobId = jobId;
+  request.jobId = jobId;
+  tab.lastRequest = { ...request };
+  appendLog(tab, `Queued ${urls.length} link${urls.length === 1 ? "" : "s"} for download.`);
   renderDownloadView(tab);
   renderTabs();
   try {
     if (!isTauri()) {
-      let percent = 0;
-      const timer = window.setInterval(() => {
-        percent += 4;
-        handleDownloadEvent({ jobId, kind: "progress", message: "Downloading", percent, downloadedBytes: percent * 1_200_000, totalBytes: 120_000_000, speed: "6.4 MiB/s", eta: `${Math.max(0, 25 - Math.floor(percent / 4))}s`, title: tab.mediaInfo?.title ?? "Preview download" });
-        if (percent >= 100) {
-          window.clearInterval(timer);
-          handleDownloadEvent({ jobId, kind: "completed", message: "Download complete" });
-        }
-      }, 160);
+      simulatePreviewDownload(tab, jobId);
     } else {
-      request.jobId = jobId;
       await invoke<string>("start_download", { request });
     }
   } catch (error) {
@@ -1773,6 +2049,131 @@ async function startDownload(): Promise<void> {
     finishDownload(tab);
     toast(String(error), "error");
   }
+}
+
+async function resumeDownload(tab: DownloadTab): Promise<void> {
+  const request = tab.lastRequest;
+  if (!request) {
+    void startDownload();
+    return;
+  }
+  tab.paused = false;
+  tab.download.speed = "—";
+  tab.download.eta = "—";
+  const jobId = `${isTauri() ? "job" : "preview-job"}-${Date.now()}-${tab.id}`;
+  tab.jobId = jobId;
+  tab.lastRequest = { ...request, jobId };
+  if (tab.id === activeTabId) currentJobId = jobId;
+  setDownloadState("running", "Resuming download", "Continuing from your partial files…", undefined, tab);
+  appendLog(tab, "Resuming download…");
+  renderDownloadView(tab);
+  renderTabs();
+  try {
+    if (!isTauri()) {
+      simulatePreviewDownload(tab, jobId);
+    } else {
+      await invoke<string>("start_download", { request: { ...request, jobId } });
+    }
+  } catch (error) {
+    setDownloadState("failed", "Couldn’t resume", String(error), undefined, tab);
+    finishDownload(tab);
+    toast(String(error), "error");
+  }
+}
+
+async function pauseActiveDownload(): Promise<void> {
+  const tab = activeTab();
+  if (!tab.jobId) return;
+  const jobId = tab.jobId;
+  tab.paused = true;
+  if (!isTauri()) {
+    handleDownloadEvent({ jobId, kind: "cancelled", message: "Download paused" });
+    return;
+  }
+  try {
+    await invoke("cancel_download", { jobId });
+  } catch (error) {
+    tab.paused = false;
+    toast(String(error), "error");
+  }
+}
+
+async function revealOutput(target: string | null, folder: string): Promise<void> {
+  if (!isTauri()) {
+    toast("Opening files is available in the desktop app.");
+    return;
+  }
+  try {
+    if (target) await revealItemInDir(target);
+    else if (folder) await openPath(folder);
+  } catch (error) {
+    toast(String(error), "error");
+  }
+}
+
+async function openFile(path: string | null): Promise<void> {
+  if (!path) return;
+  if (!isTauri()) {
+    toast("Opening files is available in the desktop app.");
+    return;
+  }
+  try {
+    await openPath(path);
+  } catch (error) {
+    toast(String(error), "error");
+  }
+}
+
+function formatHistoryDate(timestamp: number): string {
+  const date = new Date(timestamp);
+  return `${date.toLocaleDateString([], { month: "short", day: "numeric" })} · ${date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+}
+
+function renderHistory(): void {
+  const list = $("#history-list");
+  $("#clear-history").classList.toggle("hidden", !downloadHistory.length);
+  if (!downloadHistory.length) {
+    list.innerHTML = `<p class="history-empty">No downloads yet. Completed files will appear here.</p>`;
+    return;
+  }
+  list.innerHTML = downloadHistory
+    .map((entry, index) => `
+      <div class="history-item ${entry.status}" data-index="${index}">
+        <span class="history-icon">${entry.kind === "audio" ? icons.audio : icons.video}</span>
+        <span class="history-copy">
+          <strong title="${escapeHtml(entry.title)}">${escapeHtml(entry.title)}</strong>
+          <small title="${escapeHtml(entry.path)}">${escapeHtml(entry.path)}</small>
+        </span>
+        <span class="history-meta">${escapeHtml(formatHistoryDate(entry.date))}</span>
+        <span class="history-actions">
+          <button class="icon-button" data-action="reveal" type="button" aria-label="Show in folder" title="Show in folder">${icons.reveal}</button>
+          <button class="icon-button" data-action="open" type="button" aria-label="Open file" title="Open file">${icons.file}</button>
+        </span>
+      </div>`)
+    .join("");
+}
+
+async function pruneMissingHistory(): Promise<boolean> {
+  if (!isTauri() || !downloadHistory.length) return false;
+  try {
+    const exists = await invoke<boolean[]>("paths_exist", { paths: downloadHistory.map((entry) => entry.path) });
+    const kept = downloadHistory.filter((_, index) => exists[index]);
+    if (kept.length === downloadHistory.length) return false;
+    downloadHistory = kept;
+    saveHistory();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function openHistoryDialog(): void {
+  renderHistory();
+  ($("#history-dialog") as HTMLDialogElement).showModal();
+  // Drop entries whose files were deleted or moved, then refresh the list.
+  void pruneMissingHistory().then((changed) => {
+    if (changed) renderHistory();
+  });
 }
 
 async function chooseDestination(): Promise<void> {
@@ -1878,6 +2279,32 @@ async function saveSettings(): Promise<void> {
   toast("Settings saved.", "success");
 }
 
+function confirmUpdate(version: string, notes: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const dialog = $("#update-dialog") as HTMLDialogElement;
+    const installButton = $("#update-install") as HTMLButtonElement;
+    const laterButton = $("#update-later") as HTMLButtonElement;
+    const notesEl = $("#update-dialog-notes");
+    $("#update-dialog-lead").textContent = `yt-dlp-ui ${version} is available. Download, install, and restart now?`;
+    notesEl.textContent = notes.trim();
+    notesEl.classList.toggle("hidden", !notes.trim());
+    const finish = (accepted: boolean) => {
+      installButton.removeEventListener("click", onInstall);
+      laterButton.removeEventListener("click", onLater);
+      dialog.removeEventListener("cancel", onCancel);
+      dialog.close();
+      resolve(accepted);
+    };
+    const onInstall = () => finish(true);
+    const onLater = () => finish(false);
+    const onCancel = () => finish(false);
+    installButton.addEventListener("click", onInstall);
+    laterButton.addEventListener("click", onLater);
+    dialog.addEventListener("cancel", onCancel);
+    dialog.showModal();
+  });
+}
+
 async function checkForUpdates(interactive = true): Promise<void> {
   if (checkingForUpdates) return;
   const button = $("#check-updates") as HTMLButtonElement;
@@ -1904,10 +2331,7 @@ async function checkForUpdates(interactive = true): Promise<void> {
     }
 
     status.textContent = `Version ${update.version} is available.`;
-    const notes = update.body ? `\n\n${update.body}` : "";
-    const accepted = window.confirm(
-      `yt-dlp-ui ${update.version} is available.${notes}\n\nDownload, install, and restart now?`,
-    );
+    const accepted = await confirmUpdate(update.version, update.body ?? "");
     if (!accepted) {
       await update.close();
       status.textContent = `Version ${update.version} is available when you’re ready.`;
@@ -1984,6 +2408,27 @@ $("#check-updates").addEventListener("click", () => void checkForUpdates());
 $("#format-cookie-settings").addEventListener("click", openCookieSettings);
 $("#settings-button").addEventListener("click", openSettingsDialog);
 $("#tool-status").addEventListener("click", openSettingsDialog);
+$("#history-button").addEventListener("click", openHistoryDialog);
+$("#close-history").addEventListener("click", () => ($("#history-dialog") as HTMLDialogElement).close());
+$("#clear-history").addEventListener("click", () => {
+  downloadHistory = [];
+  saveHistory();
+  renderHistory();
+});
+$("#history-list").addEventListener("click", (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-action]");
+  const item = (event.target as HTMLElement).closest<HTMLElement>(".history-item");
+  if (!item?.dataset.index) return;
+  const entry = downloadHistory[Number(item.dataset.index)];
+  if (!entry) return;
+  if (button?.dataset.action === "open") void openFile(entry.path);
+  else void revealOutput(entry.path, settings.outputDir);
+});
+$("#resume-button").addEventListener("click", () => void resumeDownload(activeTab()));
+$("#pause-button").addEventListener("click", () => void pauseActiveDownload());
+$("#download-hint-action").addEventListener("click", openCookieSettings);
+$("#reveal-button").addEventListener("click", () => void revealOutput(activeTab().completedPath, settings.outputDir));
+$("#open-file-button").addEventListener("click", () => void openFile(activeTab().completedPath));
 $("#cancel-button").addEventListener("click", async () => {
   const tab = activeTab();
   if (!tab.jobId) return;
@@ -2006,19 +2451,27 @@ $("#download-tabs").addEventListener("click", (event) => {
   if (target.closest(".close-tab-button")) closeDownloadTab(item.dataset.tabId);
   else switchTab(item.dataset.tabId);
 });
-$("#download-state").addEventListener("dblclick", async () => {
-  if (!settings.outputDir) return;
-  if (isTauri()) await openPath(settings.outputDir);
+$("#download-state").addEventListener("dblclick", () => {
+  if (!settings.outputDir && !activeTab().completedPath) return;
+  void revealOutput(activeTab().completedPath, settings.outputDir);
 });
-urlsInput.addEventListener("paste", (event) => {
-  const firstUrl = event.clipboardData?.getData("text").trim().split(/\s+/)[0];
-  if (!firstUrl) return;
-  event.preventDefault();
-  urlsInput.value = firstUrl;
-  urlsInput.dispatchEvent(new Event("input", { bubbles: true }));
-  void inspectFirstUrl();
+urlsInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    void inspectFirstUrl();
+  }
+});
+urlsInput.addEventListener("paste", () => {
+  window.setTimeout(() => {
+    autosizeUrls();
+    updateUrlHint();
+    activeTab().url = urlsInput.value.trim();
+    if (getUrls().length === 1) void inspectFirstUrl();
+  }, 0);
 });
 urlsInput.addEventListener("input", () => {
+  autosizeUrls();
+  updateUrlHint();
   activeTab().url = urlsInput.value.trim();
   mediaInfo = null;
   activeTab().mediaInfo = null;
@@ -2079,8 +2532,10 @@ document.querySelectorAll<HTMLInputElement>("#remux-video, #split-chapters").for
 });
 
 async function initialize(): Promise<void> {
-  (document.querySelector("#audio-format") as HTMLSelectElement).disabled = true;
-  (document.querySelector("#audio-quality") as HTMLSelectElement).disabled = true;
+  (document.querySelector("#audio-format") as HTMLSelectElement).disabled = selectedFormat !== "audio";
+  (document.querySelector("#audio-quality") as HTMLSelectElement).disabled = selectedFormat !== "audio";
+  autosizeUrls();
+  updateUrlHint();
   updateFormatAccessNotice();
   updateSummary();
   if (isTauri()) {
