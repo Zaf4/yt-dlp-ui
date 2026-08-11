@@ -175,6 +175,7 @@ const icons = {
   download: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>`,
   settings: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.6v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg>`,
   close: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>`,
+  alert: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`,
   chevron: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 10 4 4 4-4"/></svg>`,
   sparkle: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8c.5 4.3 2.9 6.7 7.2 7.2-4.3.5-6.7 2.9-7.2 7.2-.5-4.3-2.9-6.7-7.2-7.2 4.3-.5 6.7-2.9 7.2-7.2Z"/><path d="M19 16.5c.2 1.6 1.1 2.5 2.7 2.7-1.6.2-2.5 1.1-2.7 2.7-.2-1.6-1.1-2.5-2.7-2.7 1.6-.2 2.5-1.1 2.7-2.7Z"/></svg>`,
   stop: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`,
@@ -208,6 +209,15 @@ app.innerHTML = `
     </header>
 
     <main>
+      <div class="cookie-alert hidden" id="cookie-alert" role="alert">
+        <span class="cookie-alert-icon">${icons.alert}</span>
+        <div class="cookie-alert-copy">
+          <strong id="cookie-alert-title">You’re being rate-limited</strong>
+          <span id="cookie-alert-text">Turn on browser cookies in Settings — signing in usually lifts the limit and keeps downloads working.</span>
+        </div>
+        <button class="cookie-alert-action" id="cookie-alert-action" type="button">Turn on cookies</button>
+        <button class="cookie-alert-dismiss" id="cookie-alert-dismiss" type="button" aria-label="Dismiss">${icons.close}</button>
+      </div>
       <div class="tabs-bar" aria-label="Downloads">
         <div class="download-tabs" id="download-tabs" role="tablist"></div>
         <button class="add-tab-button" id="add-download-tab" type="button" aria-label="New download tab" title="New download">+</button>
@@ -648,14 +658,56 @@ function applyControls(tab: DownloadTab): void {
 }
 
 const AUTH_ERROR_PATTERNS = /\b403\b|forbidden|sign in to confirm|confirm you.?re not a bot|\bnot a bot\b|use --cookies|cookies-from-browser|members-only|private video|join this channel|age-restricted|sign in to confirm your age|this video is only available|login required|requires (?:a )?login/i;
+const RATE_LIMIT_PATTERNS = /\b429\b|too many requests|rate.?limit|retry.?after|temporarily blocked|\bslow down\b|try again later/i;
+
+function hasCookies(): boolean {
+  return Boolean(settings.cookiesBrowser || settings.cookiesFile);
+}
+
+/** Which kind of "cookies would help" block a message looks like, if any. */
+function cookieBlockKind(message: string): "rate-limit" | "auth" | null {
+  if (RATE_LIMIT_PATTERNS.test(message)) return "rate-limit";
+  if (AUTH_ERROR_PATTERNS.test(message)) return "auth";
+  return null;
+}
+
+/** Very-visible top banner prompting cookies. Only shown when no cookies are set. */
+function showCookieAlert(kind: "rate-limit" | "auth"): void {
+  if (hasCookies()) return;
+  const rateLimited = kind === "rate-limit";
+  $("#cookie-alert-title").textContent = rateLimited
+    ? "You’re being rate-limited"
+    : "This site wants you signed in";
+  $("#cookie-alert-text").textContent = rateLimited
+    ? "The server is throttling anonymous requests. Turn on browser cookies in Settings — signing in usually lifts the limit and keeps downloads working."
+    : "This looks like a sign-in or anti-bot block. Turn on browser cookies in Settings to download it.";
+  $("#cookie-alert").classList.remove("hidden");
+}
+
+function hideCookieAlert(): void {
+  $("#cookie-alert").classList.add("hidden");
+}
+
+/** Surface the banner if a message indicates throttling/blocking and no cookies are set. */
+function maybePromptCookies(message: string): void {
+  if (hasCookies()) return;
+  const kind = cookieBlockKind(message);
+  if (kind) showCookieAlert(kind);
+}
 
 function downloadFailureHint(tab: DownloadTab): string | null {
-  const matched = tab.log.some((entry) => entry.tone === "error" && AUTH_ERROR_PATTERNS.test(entry.message));
-  if (!matched) return null;
-  if (settings.cookiesBrowser || settings.cookiesFile) {
-    return "This looks like a sign-in or anti-bot block. Your cookies may have expired — sign in to that browser again, or try the Impersonate client option in Settings.";
+  const errors = tab.log.filter((entry) => entry.tone === "error");
+  const rateLimited = errors.some((entry) => RATE_LIMIT_PATTERNS.test(entry.message));
+  const authBlocked = errors.some((entry) => AUTH_ERROR_PATTERNS.test(entry.message));
+  if (!rateLimited && !authBlocked) return null;
+  if (rateLimited && !authBlocked) {
+    return hasCookies()
+      ? "You’re being rate-limited. Set a Rate limit in Settings to slow requests, or wait a while and try again."
+      : "You’re being rate-limited by the server. Turning on browser cookies in Settings usually lifts the limit.";
   }
-  return "This looks like a sign-in or anti-bot block (e.g. HTTP 403). Turning on browser cookies in Settings often fixes it.";
+  return hasCookies()
+    ? "This looks like a sign-in or anti-bot block. Your cookies may have expired — sign in to that browser again, or try the Impersonate client option in Settings."
+    : "This looks like a sign-in or anti-bot block (e.g. HTTP 403). Turning on browser cookies in Settings often fixes it.";
 }
 
 function renderDownloadView(tab: DownloadTab): void {
@@ -1805,6 +1857,7 @@ async function inspectFirstUrl(): Promise<void> {
     settingsDialog.showModal();
     return;
   }
+  hideCookieAlert();
   const tab = activeTab();
   tab.url = url;
   resetDownloadView("Inspection updated. Ready for a new download.");
@@ -1851,6 +1904,7 @@ async function inspectFirstUrl(): Promise<void> {
     }
     toast(String(error), "error");
     log(String(error), "error");
+    maybePromptCookies(String(error));
   } finally {
     tab.inspecting = false;
     tab.inspectionId = null;
@@ -1907,6 +1961,7 @@ async function estimatePlaylistSize(): Promise<void> {
     if (tab.id === activeTabId) renderMedia(info);
     toast(String(error), "error");
     log(String(error), "error");
+    maybePromptCookies(String(error));
   } finally {
     tab.inspecting = false;
     tab.inspectionId = null;
@@ -2030,6 +2085,7 @@ function handleDownloadEvent(event: DownloadEvent): void {
       break;
     case "error-line":
       appendLog(tab, event.message, "error");
+      maybePromptCookies(event.message);
       break;
     case "log":
       if (/\[Merger\]/.test(event.message)) {
@@ -2109,6 +2165,7 @@ async function startDownload(): Promise<void> {
     return;
   }
 
+  hideCookieAlert();
   saveActiveTab();
   if (!dependencies?.ytDlp.found && isTauri()) {
     toast("Choose your yt-dlp executable in Settings first.", "error");
@@ -2381,6 +2438,7 @@ function openSettingsDialog(): void {
 }
 
 function updateFormatAccessNotice(): void {
+  if (hasCookies()) hideCookieAlert();
   const copy = $("#format-access-copy");
   const button = $("#format-cookie-settings") as HTMLButtonElement;
   if (settings.cookiesFile) {
@@ -2580,6 +2638,11 @@ $("#history-list").addEventListener("click", (event) => {
 $("#resume-button").addEventListener("click", () => void resumeDownload(activeTab()));
 $("#pause-button").addEventListener("click", () => void pauseActiveDownload());
 $("#download-hint-action").addEventListener("click", openCookieSettings);
+$("#cookie-alert-action").addEventListener("click", () => {
+  hideCookieAlert();
+  openCookieSettings();
+});
+$("#cookie-alert-dismiss").addEventListener("click", hideCookieAlert);
 $("#reveal-button").addEventListener("click", () => void revealOutput(activeTab().completedPath, settings.outputDir));
 $("#open-file-button").addEventListener("click", () => void openFile(activeTab().completedPath));
 $("#cancel-button").addEventListener("click", async () => {
