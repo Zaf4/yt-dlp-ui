@@ -12,12 +12,16 @@ curl -LsSf https://github.com/Zaf4/yt-dlp-ui/releases/latest/download/install.sh
 
 The installer uses `~/Applications` on macOS and `~/.local/bin` on Linux, so it does not require `sudo`. Installed builds check GitHub Releases for signed updates automatically; updates can also be checked manually in Settings.
 
+## First run — no manual setup
+
+On first launch the app downloads `yt-dlp` (and `ffmpeg`/`ffprobe` when no system copy is found) into its app-data folder, then keeps `yt-dlp` current — you can also update it any time from Settings. Sources are the official `yt-dlp/yt-dlp` and `yt-dlp/FFmpeg-Builds` releases; on macOS ffmpeg comes from [evermeet.cx](https://evermeet.cx/ffmpeg/) (an x86_64 build that runs via Rosetta 2 on Apple Silicon). If you already have `yt-dlp`/`ffmpeg` on your `PATH`, or point Settings at a specific executable, that copy is used instead. With no network on first run the app stays usable and asks you to install or locate the tools.
+
 ## Prerequisites
+
+Only for building from source — installed releases need nothing preinstalled:
 
 - Node.js 20+
 - Rust stable
-- `yt-dlp` installed and discoverable, or selected in Settings
-- `ffmpeg` recommended for merging high-quality video/audio and post-processing
 
 ## Development
 

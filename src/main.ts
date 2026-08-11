@@ -20,6 +20,15 @@ type DependencyStatus = {
   defaultDownloadDir: string;
 };
 
+type ToolInstall = { installed: boolean; version: string | null };
+type BinariesStatus = { managedDir: string; ytDlp: ToolInstall; ffmpeg: ToolInstall };
+type BinaryInstallEvent = {
+  tool: string;
+  kind: "downloading" | "extracting" | "done" | "failed";
+  percent: number | null;
+  message: string | null;
+};
+
 type MediaFormat = {
   format_id?: string;
   format?: string;
@@ -411,8 +420,12 @@ app.innerHTML = `
           <label class="wide"><span>Theme</span><span class="select-wrap"><select id="settings-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>${icons.chevron}</span></label>
         </div>
       </div>
+      <div class="settings-section update-settings">
+        <label><span>yt-dlp</span><small id="ytdlp-managed-version">Downloaded and kept up to date automatically.</small></label>
+        <button class="secondary-button" id="update-ytdlp" type="button">Update yt-dlp</button>
+      </div>
       <div class="settings-section">
-        <label><span>yt-dlp executable</span><small>yt-dlp-ui checks your PATH and common install locations automatically.</small></label>
+        <label><span>Advanced: custom executable</span><small>Point at a specific yt-dlp to override auto-management. Leave blank to use the managed copy.</small></label>
         <div class="path-picker"><input id="yt-dlp-path" type="text" placeholder="Automatically detected" /><button id="choose-binary" type="button">Browse</button></div>
       </div>
       <div class="tool-checks">
@@ -1460,6 +1473,8 @@ function applyStoredDefaults(): void {
   (document.querySelector("#audio-quality") as HTMLSelectElement).disabled = !audioOnly;
 }
 
+let setupActive = false;
+
 function setToolStatus(status: DependencyStatus): void {
   dependencies = status;
   if (!settings.outputDir) {
@@ -1471,8 +1486,11 @@ function setToolStatus(status: DependencyStatus): void {
   const pill = $("#tool-status");
   const dot = pill.querySelector(".status-dot")!;
   const label = pill.querySelector("span:last-child")!;
-  dot.className = `status-dot ${status.ytDlp.found ? "ready" : "missing"}`;
-  label.textContent = status.ytDlp.found ? "Tools ready" : "Setup needed";
+  // While a first-run download is in flight, leave the pill showing setup progress.
+  if (!setupActive) {
+    dot.className = `status-dot ${status.ytDlp.found ? "ready" : "missing"}`;
+    label.textContent = status.ytDlp.found ? "Tools ready" : "Setup needed";
+  }
   [$("#yt-dot"), $("#ff-dot")].forEach((item) => (item.className = "status-dot"));
   $("#yt-dot").classList.add(status.ytDlp.found ? "ready" : "missing");
   $("#ff-dot").classList.add(status.ffmpeg.found ? "ready" : "missing");
@@ -1500,6 +1518,68 @@ async function checkTools(): Promise<void> {
     setToolStatus(status);
   } catch (error) {
     toast(String(error), "error");
+  }
+}
+
+function handleBinaryInstall(payload: BinaryInstallEvent): void {
+  const pill = $("#tool-status");
+  const dot = pill.querySelector(".status-dot")!;
+  const label = pill.querySelector("span:last-child")!;
+  const tool = payload.tool === "yt-dlp" ? "yt-dlp" : "ffmpeg";
+  if (payload.kind === "downloading" || payload.kind === "extracting") {
+    setupActive = true;
+    dot.className = "status-dot checking";
+    const verb = payload.kind === "extracting" ? "Unpacking" : "Downloading";
+    const pct = payload.percent != null ? ` ${Math.round(payload.percent)}%` : "";
+    label.textContent = `${verb} ${tool}${pct}`;
+  } else if (payload.kind === "failed") {
+    toast(`Could not set up ${tool}: ${payload.message ?? "download failed"}`, "error");
+  }
+}
+
+async function handleBinariesReady(): Promise<void> {
+  const wasInstalling = setupActive;
+  setupActive = false;
+  await checkTools();
+  await refreshManagedVersions();
+  if (wasInstalling && dependencies?.ytDlp.found) {
+    toast("yt-dlp-ui is ready to go.", "success");
+  }
+}
+
+async function refreshManagedVersions(): Promise<void> {
+  const target = $("#ytdlp-managed-version");
+  if (!isTauri()) {
+    target.textContent = "Preview mode";
+    return;
+  }
+  try {
+    const status = await invoke<BinariesStatus>("binaries_status");
+    target.textContent =
+      status.ytDlp.installed && status.ytDlp.version
+        ? `Managed · ${status.ytDlp.version} · kept up to date`
+        : "Downloaded and kept up to date automatically.";
+  } catch {
+    /* leave the default copy in place */
+  }
+}
+
+async function updateManagedYtDlp(): Promise<void> {
+  if (!isTauri()) return;
+  const button = $("#update-ytdlp") as HTMLButtonElement;
+  const previous = button.textContent;
+  button.disabled = true;
+  button.textContent = "Updating…";
+  try {
+    const version = await invoke<string>("update_yt_dlp");
+    toast(`yt-dlp updated to ${version}.`, "success");
+    await refreshManagedVersions();
+    await checkTools();
+  } catch (error) {
+    toast(String(error), "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = previous;
   }
 }
 
@@ -2226,6 +2306,7 @@ function fillSettingsDialog(): void {
 
 function openSettingsDialog(): void {
   fillSettingsDialog();
+  void refreshManagedVersions();
   settingsDialog.showModal();
 }
 
@@ -2405,6 +2486,7 @@ $("#choose-binary").addEventListener("click", chooseBinary);
 $("#choose-cookies").addEventListener("click", chooseCookiesFile);
 $("#save-settings").addEventListener("click", saveSettings);
 $("#check-updates").addEventListener("click", () => void checkForUpdates());
+$("#update-ytdlp").addEventListener("click", () => void updateManagedYtDlp());
 $("#format-cookie-settings").addEventListener("click", openCookieSettings);
 $("#settings-button").addEventListener("click", openSettingsDialog);
 $("#tool-status").addEventListener("click", openSettingsDialog);
@@ -2541,6 +2623,8 @@ async function initialize(): Promise<void> {
   if (isTauri()) {
     await listen<InspectionProgressEvent>("inspection-progress", ({ payload }) => handleInspectionProgress(payload));
     await listen<DownloadEvent>("download-event", ({ payload }) => handleDownloadEvent(payload));
+    await listen<BinaryInstallEvent>("binary-install", ({ payload }) => handleBinaryInstall(payload));
+    await listen("binaries-ready", () => void handleBinariesReady());
   }
   await checkTools();
   if (isTauri()) {

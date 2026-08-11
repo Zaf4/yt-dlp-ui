@@ -16,6 +16,8 @@ use tokio::{
     sync::{mpsc, watch, Mutex},
 };
 
+mod binaries;
+
 #[derive(Default)]
 struct AppState {
     jobs: Mutex<HashMap<String, watch::Sender<bool>>>,
@@ -194,11 +196,24 @@ fn common_candidates(name: &str) -> Vec<PathBuf> {
     paths
 }
 
-fn resolve_executable(name: &str, preferred: Option<&str>) -> Option<PathBuf> {
+/// Resolution order: explicit override → app-managed copy → PATH → common dirs.
+fn resolve_executable(
+    name: &str,
+    preferred: Option<&str>,
+    managed_dir: Option<&Path>,
+) -> Option<PathBuf> {
     if let Some(preferred) = preferred.filter(|value| !value.trim().is_empty()) {
         let path = PathBuf::from(preferred.trim());
         if is_executable_file(&path) {
             return Some(path);
+        }
+    }
+    if let Some(dir) = managed_dir {
+        for executable in executable_names(name) {
+            let candidate = dir.join(executable);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
         }
     }
     find_on_path(name).or_else(|| {
@@ -208,8 +223,8 @@ fn resolve_executable(name: &str, preferred: Option<&str>) -> Option<PathBuf> {
     })
 }
 
-async fn probe_tool(name: &str, preferred: Option<&str>) -> ToolStatus {
-    let Some(path) = resolve_executable(name, preferred) else {
+async fn probe_tool(name: &str, preferred: Option<&str>, managed_dir: Option<&Path>) -> ToolStatus {
+    let Some(path) = resolve_executable(name, preferred, managed_dir) else {
         return tool_missing();
     };
     let version_arg = if name == "ffmpeg" {
@@ -244,10 +259,15 @@ fn default_download_dir() -> String {
 }
 
 #[tauri::command]
-async fn check_dependencies(yt_dlp_path: Option<String>) -> DependencyStatus {
+async fn check_dependencies(
+    app: tauri::AppHandle,
+    yt_dlp_path: Option<String>,
+) -> DependencyStatus {
+    let managed = binaries::bin_dir(&app).ok();
+    let managed = managed.as_deref();
     let (yt_dlp, ffmpeg) = tokio::join!(
-        probe_tool("yt-dlp", yt_dlp_path.as_deref()),
-        probe_tool("ffmpeg", None)
+        probe_tool("yt-dlp", yt_dlp_path.as_deref(), managed),
+        probe_tool("ffmpeg", None, managed)
     );
     DependencyStatus {
         yt_dlp,
@@ -261,9 +281,11 @@ async fn inspect_url(
     app: tauri::AppHandle,
     request: InspectRequest,
 ) -> Result<serde_json::Value, String> {
-    let path = resolve_executable("yt-dlp", request.yt_dlp_path.as_deref()).ok_or_else(|| {
-        "yt-dlp could not be found. Choose its executable in Settings.".to_string()
-    })?;
+    let managed = binaries::bin_dir(&app).ok();
+    let path = resolve_executable("yt-dlp", request.yt_dlp_path.as_deref(), managed.as_deref())
+        .ok_or_else(|| {
+            "yt-dlp could not be found. Choose its executable in Settings.".to_string()
+        })?;
     inspect_metadata(&app, &path, &request, true).await
 }
 
@@ -272,9 +294,11 @@ async fn estimate_playlist_size(
     app: tauri::AppHandle,
     request: InspectRequest,
 ) -> Result<serde_json::Value, String> {
-    let path = resolve_executable("yt-dlp", request.yt_dlp_path.as_deref()).ok_or_else(|| {
-        "yt-dlp could not be found. Choose its executable in Settings.".to_string()
-    })?;
+    let managed = binaries::bin_dir(&app).ok();
+    let path = resolve_executable("yt-dlp", request.yt_dlp_path.as_deref(), managed.as_deref())
+        .ok_or_else(|| {
+            "yt-dlp could not be found. Choose its executable in Settings.".to_string()
+        })?;
     inspect_metadata(&app, &path, &request, false).await
 }
 
@@ -810,11 +834,21 @@ async fn start_download(
     state: State<'_, Arc<AppState>>,
     request: DownloadRequest,
 ) -> Result<String, String> {
+    let managed = binaries::bin_dir(&app).ok();
     let executable =
-        resolve_executable("yt-dlp", request.yt_dlp_path.as_deref()).ok_or_else(|| {
-            "yt-dlp could not be found. Choose its executable in Settings.".to_string()
-        })?;
-    let args = build_download_args(&request)?;
+        resolve_executable("yt-dlp", request.yt_dlp_path.as_deref(), managed.as_deref())
+            .ok_or_else(|| {
+                "yt-dlp could not be found. Choose its executable in Settings.".to_string()
+            })?;
+    let mut args = build_download_args(&request)?;
+    // yt-dlp only finds ffmpeg via PATH; point it at the managed copy explicitly
+    // (and prepend the dir to PATH so ffprobe is found too).
+    let ffmpeg_dir = binaries::managed_path(&app, "ffmpeg")
+        .and_then(|path| path.parent().map(|dir| dir.to_path_buf()));
+    if let Some(dir) = &ffmpeg_dir {
+        args.push("--ffmpeg-location".to_string());
+        args.push(dir.to_string_lossy().into_owned());
+    }
     let job_id = request
         .job_id
         .clone()
@@ -826,13 +860,22 @@ async fn start_download(
     let task_job_id = job_id.clone();
     let task_state = state.inner().clone();
     tauri::async_runtime::spawn(async move {
-        let mut child = match Command::new(executable)
+        let mut command = Command::new(executable);
+        command
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-        {
+            .kill_on_drop(true);
+        if let Some(dir) = &ffmpeg_dir {
+            if let Some(existing) = env::var_os("PATH") {
+                let mut paths = vec![dir.clone()];
+                paths.extend(env::split_paths(&existing));
+                if let Ok(joined) = env::join_paths(paths) {
+                    command.env("PATH", joined);
+                }
+            }
+        }
+        let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
                 let _ = app.emit(
@@ -961,6 +1004,50 @@ async fn cancel_download(state: State<'_, Arc<AppState>>, job_id: String) -> Res
         .map_err(|_| "Could not cancel this download.".to_string())
 }
 
+#[tauri::command]
+fn binaries_status(app: tauri::AppHandle) -> binaries::BinariesStatus {
+    binaries::status(&app)
+}
+
+#[tauri::command]
+async fn install_binaries(app: tauri::AppHandle) -> Result<(), String> {
+    binaries::install_yt_dlp(&app).await?;
+    binaries::install_ffmpeg(&app).await?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn update_yt_dlp(app: tauri::AppHandle) -> Result<String, String> {
+    binaries::install_yt_dlp(&app).await
+}
+
+#[tauri::command]
+async fn check_yt_dlp_update(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let latest = binaries::latest_yt_dlp_version().await?;
+    let current = binaries::installed_yt_dlp_version(&app);
+    let update_available = current.as_deref().map(|value| value != latest).unwrap_or(true);
+    Ok(serde_json::json!({
+        "latest": latest,
+        "current": current,
+        "updateAvailable": update_available,
+    }))
+}
+
+/// Best-effort first-run setup: managed yt-dlp for everyone (fresh + self-updating);
+/// ffmpeg only when neither a managed nor a system copy is present. Failures (e.g.
+/// offline) are ignored so the app still works with any system tools / preview mode.
+async fn ensure_binaries(app: tauri::AppHandle) {
+    if binaries::managed_path(&app, "yt-dlp").is_none() {
+        let _ = binaries::install_yt_dlp(&app).await;
+    }
+    let has_ffmpeg = binaries::managed_path(&app, "ffmpeg").is_some()
+        || resolve_executable("ffmpeg", None, None).is_some();
+    if !has_ffmpeg {
+        let _ = binaries::install_ffmpeg(&app).await;
+    }
+    let _ = app.emit("binaries-ready", ());
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -975,12 +1062,18 @@ pub fn run() {
             estimate_playlist_size,
             start_download,
             cancel_download,
-            paths_exist
+            paths_exist,
+            binaries_status,
+            install_binaries,
+            update_yt_dlp,
+            check_yt_dlp_update
         ])
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_focus();
             }
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(ensure_binaries(handle));
             Ok(())
         })
         .run(tauri::generate_context!())
