@@ -644,6 +644,10 @@ select:disabled { opacity: .5; }
 .update-settings label { min-width: 0; }
 .update-settings .secondary-button { flex: 0 0 auto; height: 38px; }
 .update-settings .secondary-button:disabled { cursor: wait; opacity: .65; }
+.binaries-actions { flex: 0 0 auto; display: flex; align-items: flex-end; gap: 8px; }
+.secondary-button.danger { color: var(--red); }
+.secondary-button.danger:hover { background: var(--red-soft); border-color: color-mix(in srgb, var(--red) 40%, var(--line)); }
+.secondary-button.danger.armed { color: #fff; background: var(--red); border-color: transparent; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 24px; }
 .secondary-button, .primary-small { height: 38px; }
 .primary-small { border: 0; background: var(--accent-grad); color: white; box-shadow: 0 4px 12px var(--accent-glow); }

@@ -1011,6 +1011,7 @@ fn binaries_status(app: tauri::AppHandle) -> binaries::BinariesStatus {
 
 #[tauri::command]
 async fn install_binaries(app: tauri::AppHandle) -> Result<(), String> {
+    binaries::set_optout(&app, false);
     binaries::install_yt_dlp(&app).await?;
     binaries::install_ffmpeg(&app).await?;
     Ok(())
@@ -1018,7 +1019,13 @@ async fn install_binaries(app: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 async fn update_yt_dlp(app: tauri::AppHandle) -> Result<String, String> {
+    binaries::set_optout(&app, false);
     binaries::install_yt_dlp(&app).await
+}
+
+#[tauri::command]
+fn remove_binaries(app: tauri::AppHandle) -> Result<(), String> {
+    binaries::remove_all(&app)
 }
 
 #[tauri::command]
@@ -1037,6 +1044,11 @@ async fn check_yt_dlp_update(app: tauri::AppHandle) -> Result<serde_json::Value,
 /// ffmpeg only when neither a managed nor a system copy is present. Failures (e.g.
 /// offline) are ignored so the app still works with any system tools / preview mode.
 async fn ensure_binaries(app: tauri::AppHandle) {
+    // Respect an explicit removal — don't silently re-download what the user deleted.
+    if binaries::is_optout(&app) {
+        let _ = app.emit("binaries-ready", ());
+        return;
+    }
     if binaries::managed_path(&app, "yt-dlp").is_none() {
         let _ = binaries::install_yt_dlp(&app).await;
     }
@@ -1066,6 +1078,7 @@ pub fn run() {
             binaries_status,
             install_binaries,
             update_yt_dlp,
+            remove_binaries,
             check_yt_dlp_update
         ])
         .setup(|app| {

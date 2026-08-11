@@ -208,6 +208,45 @@ pub fn status(app: &AppHandle) -> BinariesStatus {
 }
 
 // ---------------------------------------------------------------------------
+// Opt-out marker + removal
+// ---------------------------------------------------------------------------
+
+fn optout_marker(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(bin_dir(app)?.join(".optout"))
+}
+
+/// True when the user removed the managed tools and asked us not to re-fetch.
+pub fn is_optout(app: &AppHandle) -> bool {
+    optout_marker(app).map(|path| path.exists()).unwrap_or(false)
+}
+
+/// Record (or clear) the "don't auto-manage" preference.
+pub fn set_optout(app: &AppHandle, value: bool) {
+    if let Ok(path) = optout_marker(app) {
+        if value {
+            let _ = fs::write(&path, b"");
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// Delete the managed binaries + manifest and opt out of auto-management so they
+/// stay gone until the user downloads them again.
+pub fn remove_all(app: &AppHandle) -> Result<(), String> {
+    let dir = bin_dir(app)?;
+    for name in ["yt-dlp", "ffmpeg", "ffprobe"] {
+        let path = dir.join(exe_name(name));
+        if path.exists() {
+            fs::remove_file(&path).map_err(|error| error.to_string())?;
+        }
+    }
+    let _ = fs::remove_file(dir.join("manifest.json"));
+    set_optout(app, true);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Install progress events
 // ---------------------------------------------------------------------------
 

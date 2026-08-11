@@ -421,8 +421,11 @@ app.innerHTML = `
         </div>
       </div>
       <div class="settings-section update-settings">
-        <label><span>yt-dlp</span><small id="ytdlp-managed-version">Downloaded and kept up to date automatically.</small></label>
-        <button class="secondary-button" id="update-ytdlp" type="button">Update yt-dlp</button>
+        <label><span>yt-dlp &amp; ffmpeg</span><small id="ytdlp-managed-version">Downloaded and kept up to date automatically.</small></label>
+        <div class="binaries-actions">
+          <button class="secondary-button" id="update-ytdlp" type="button">Update yt-dlp</button>
+          <button class="secondary-button danger hidden" id="remove-binaries" type="button">Remove</button>
+        </div>
       </div>
       <div class="settings-section">
         <label><span>Advanced: custom executable</span><small>Point at a specific yt-dlp to override auto-management. Leave blank to use the managed copy.</small></label>
@@ -1547,32 +1550,54 @@ async function handleBinariesReady(): Promise<void> {
   }
 }
 
+let managedInstalled = false;
+
 async function refreshManagedVersions(): Promise<void> {
   const target = $("#ytdlp-managed-version");
+  const primary = $("#update-ytdlp") as HTMLButtonElement;
+  const remove = $("#remove-binaries") as HTMLButtonElement;
   if (!isTauri()) {
     target.textContent = "Preview mode";
     return;
   }
   try {
     const status = await invoke<BinariesStatus>("binaries_status");
-    target.textContent =
-      status.ytDlp.installed && status.ytDlp.version
-        ? `Managed · ${status.ytDlp.version} · kept up to date`
-        : "Downloaded and kept up to date automatically.";
+    managedInstalled = status.ytDlp.installed || status.ffmpeg.installed;
+    if (status.ytDlp.installed) {
+      target.textContent = status.ytDlp.version
+        ? `Managed · yt-dlp ${status.ytDlp.version} · kept up to date`
+        : "Managed automatically.";
+      primary.textContent = "Update yt-dlp";
+    } else {
+      target.textContent = managedInstalled
+        ? "ffmpeg managed. yt-dlp removed — using a system copy if available."
+        : "Removed. Using system-installed tools if available.";
+      primary.textContent = "Download tools";
+    }
+    remove.classList.toggle("hidden", !managedInstalled);
   } catch {
     /* leave the default copy in place */
   }
 }
 
-async function updateManagedYtDlp(): Promise<void> {
-  if (!isTauri()) return;
-  const button = $("#update-ytdlp") as HTMLButtonElement;
+async function primaryBinaryAction(): Promise<void> {
+  if (managedInstalled) {
+    await updateManagedYtDlp();
+  } else {
+    await installManagedTools();
+  }
+}
+
+async function runBinaryTask(
+  button: HTMLButtonElement,
+  busyLabel: string,
+  task: () => Promise<void>,
+): Promise<void> {
   const previous = button.textContent;
   button.disabled = true;
-  button.textContent = "Updating…";
+  button.textContent = busyLabel;
   try {
-    const version = await invoke<string>("update_yt_dlp");
-    toast(`yt-dlp updated to ${version}.`, "success");
+    await task();
     await refreshManagedVersions();
     await checkTools();
   } catch (error) {
@@ -1581,6 +1606,51 @@ async function updateManagedYtDlp(): Promise<void> {
     button.disabled = false;
     button.textContent = previous;
   }
+}
+
+async function updateManagedYtDlp(): Promise<void> {
+  if (!isTauri()) return;
+  await runBinaryTask($("#update-ytdlp") as HTMLButtonElement, "Updating…", async () => {
+    const version = await invoke<string>("update_yt_dlp");
+    toast(`yt-dlp updated to ${version}.`, "success");
+  });
+}
+
+async function installManagedTools(): Promise<void> {
+  if (!isTauri()) return;
+  await runBinaryTask($("#update-ytdlp") as HTMLButtonElement, "Downloading…", async () => {
+    await invoke("install_binaries");
+    toast("Downloaded yt-dlp and ffmpeg.", "success");
+  });
+}
+
+let removeArmed = false;
+let removeArmTimer: number | undefined;
+
+function resetRemoveButton(button: HTMLButtonElement): void {
+  window.clearTimeout(removeArmTimer);
+  removeArmed = false;
+  button.classList.remove("armed");
+  button.textContent = "Remove";
+}
+
+async function removeManagedTools(): Promise<void> {
+  if (!isTauri()) return;
+  const button = $("#remove-binaries") as HTMLButtonElement;
+  // Two-step confirm on the button itself — no dialog permission needed.
+  if (!removeArmed) {
+    removeArmed = true;
+    button.classList.add("armed");
+    button.textContent = "Confirm remove?";
+    window.clearTimeout(removeArmTimer);
+    removeArmTimer = window.setTimeout(() => resetRemoveButton(button), 4000);
+    return;
+  }
+  resetRemoveButton(button);
+  await runBinaryTask(button, "Removing…", async () => {
+    await invoke("remove_binaries");
+    toast("Downloaded tools removed. Get them back anytime from Settings.", "success");
+  });
 }
 
 function getUrls(): string[] {
@@ -2486,7 +2556,8 @@ $("#choose-binary").addEventListener("click", chooseBinary);
 $("#choose-cookies").addEventListener("click", chooseCookiesFile);
 $("#save-settings").addEventListener("click", saveSettings);
 $("#check-updates").addEventListener("click", () => void checkForUpdates());
-$("#update-ytdlp").addEventListener("click", () => void updateManagedYtDlp());
+$("#update-ytdlp").addEventListener("click", () => void primaryBinaryAction());
+$("#remove-binaries").addEventListener("click", () => void removeManagedTools());
 $("#format-cookie-settings").addEventListener("click", openCookieSettings);
 $("#settings-button").addEventListener("click", openSettingsDialog);
 $("#tool-status").addEventListener("click", openSettingsDialog);
